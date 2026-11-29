@@ -293,17 +293,76 @@ def run_quality_gate(
         if canary_report.get("selectorDriftPortals"):
             warn_reasons.append(f"CANARY_DRIFT ({', '.join(canary_report['selectorDriftPortals'])})")
 
+    # Vérification des invariants Cadastraux & REFIL v3 (contrôle systématique sur toute exécution du Quality Gate)
+    n_pub_safe = max(1, pub_n)
+    n_cert = sum(1 for x in public_listings if x.get("isCadastreCertifie") is True)
+    n_ctx_prec = sum(1 for x in public_listings if (x.get("isCadastreCertifie") is not True) and int(x.get("precisionScore") or 40) >= 60)
+    n_sec_ok = sum(1 for x in public_listings if x.get("cadastreSectionPurity") is not None)
+    n_lotiss = sum(1 for x in public_listings if x.get("cadastreLotissement"))
+    n_refil = sum(1 for x in public_listings if x.get("refilNom"))
+    n_addr = sum(1 for x in public_listings if x.get("adresseOfficielle"))
+    n_cout = sum(1 for x in public_listings if x.get("isTerreCoutumiere") is True)
+
+    fake_refil_meta = sum(
+        1 for x in public_listings
+        if str(x.get("refilLivraison") or "") == "2026" or str(x.get("refilGestion") or "").upper() == "SERAIL"
+    )
+    villa_copro_fp = sum(
+        1 for x in public_listings
+        if x.get("category") in ("maison_villa", "maison_riviere_mer", "terrain")
+        and x.get("surfaceEcartStatus") == "COPROPRIETE"
+    )
+    lotiss_missing_name = sum(
+        1 for x in public_listings
+        if x.get("precisionLevel") == "LOTISSEMENT_CADASTRE" and not x.get("cadastreLotissement")
+    )
+    unresolved_autre = sum(
+        1 for x in public_listings
+        if x.get("lat") is not None and x.get("lon") is not None
+        and str(x.get("commune") or "").strip().lower() == "autre"
+    )
+
+    if fake_refil_meta > 0:
+        warn_reasons.append(f"CADASTRE_REFIL_FAKE_META ({fake_refil_meta})")
+    if villa_copro_fp > 0:
+        warn_reasons.append(f"CADASTRE_VILLA_COPRO_FP ({villa_copro_fp})")
+    if lotiss_missing_name > 0:
+        warn_reasons.append(f"CADASTRE_LOTISS_MISSING ({lotiss_missing_name})")
+    if unresolved_autre > 0 and n_sec_ok > 0:
+        warn_reasons.append(f"CADASTRE_AUTRE_NON_RESOLU ({unresolved_autre})")
+
     gate_status = "BLOCK" if block_reasons else ("WARN" if warn_reasons else "PASS")
 
     # Statistiques globales utiles au tableau de bord UI
     dedup_clusters = len({x["duplicateGroupId"] for x in public_listings if x.get("duplicateGroupId")})
-    cadastre_cert = sum(1 for x in public_listings if x.get("isCadastreCertifie"))
+    cadastre_cert = n_cert
 
     report = {
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "gateStatus": gate_status,
         "blockReasons": block_reasons,
         "warnReasons": warn_reasons,
+        "cadastreCoverage": {
+            "publishedTotal": pub_n,
+            "certifiedNicCount": n_cert,
+            "certifiedNicPct": round(100.0 * n_cert / n_pub_safe, 1),
+            "preciseContextCount": n_ctx_prec,
+            "preciseContextPct": round(100.0 * n_ctx_prec / n_pub_safe, 1),
+            "totalPreciseGeoCount": n_cert + n_ctx_prec,
+            "totalPreciseGeoPct": round(100.0 * (n_cert + n_ctx_prec) / n_pub_safe, 1),
+            "verifiedSectionCount": n_sec_ok,
+            "verifiedSectionPct": round(100.0 * n_sec_ok / n_pub_safe, 1),
+            "lotissementCount": n_lotiss,
+            "refilCount": n_refil,
+            "officialAddressCount": n_addr,
+            "terreCoutumiereCount": n_cout,
+            "invariants": {
+                "fakeRefilMetaCount": fake_refil_meta,
+                "villaCoproFpCount": villa_copro_fp,
+                "lotissMissingNameCount": lotiss_missing_name,
+                "unresolvedAutreCount": unresolved_autre,
+            },
+        },
         "summary": {
             "totalEvaluated": total_n,
             "publishedCount": pub_n,

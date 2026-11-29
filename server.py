@@ -1453,30 +1453,6 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                     canary_report=canary_rep,
                 )
                 listings = public_listings
-                # Statistiques temps réel de couverture Cadastrale & REFIL (exposées au dashboard Qualité)
-                n_pub = max(1, len(listings))
-                n_cert = sum(1 for x in listings if x.get("isCadastreCertifie"))
-                n_ctx_prec = sum(1 for x in listings if (not x.get("isCadastreCertifie")) and int(x.get("precisionScore") or 40) >= 60)
-                n_sec_ok = sum(1 for x in listings if x.get("cadastreSectionPurity") is not None)
-                n_lotiss = sum(1 for x in listings if x.get("cadastreLotissement"))
-                n_refil = sum(1 for x in listings if x.get("refilNom"))
-                n_addr = sum(1 for x in listings if x.get("adresseOfficielle"))
-                n_cout = sum(1 for x in listings if x.get("isTerreCoutumiere"))
-                q_report["cadastreCoverage"] = {
-                    "publishedTotal": len(listings),
-                    "certifiedNicCount": n_cert,
-                    "certifiedNicPct": round(100.0 * n_cert / n_pub, 1),
-                    "preciseContextCount": n_ctx_prec,
-                    "preciseContextPct": round(100.0 * n_ctx_prec / n_pub, 1),
-                    "totalPreciseGeoCount": n_cert + n_ctx_prec,
-                    "totalPreciseGeoPct": round(100.0 * (n_cert + n_ctx_prec) / n_pub, 1),
-                    "verifiedSectionCount": n_sec_ok,
-                    "verifiedSectionPct": round(100.0 * n_sec_ok / n_pub, 1),
-                    "lotissementCount": n_lotiss,
-                    "refilCount": n_refil,
-                    "officialAddressCount": n_addr,
-                    "terreCoutumiereCount": n_cout,
-                }
                 with _CACHE_LOCK:
                     _CACHED_QUALITY_REPORT = q_report
             except Exception as e:

@@ -315,4 +315,52 @@ def test_cadastre_v3_guards_and_contextual_fusion():
     assert lotiss_item["commune"] == "Dumbéa"
 
 
+def test_quality_gate_cadastre_invariants_and_referential_freshness():
+    """Vérifie que run_quality_gate détecte les régressions cadastrales et que refresh_cadastre_if_stale contrôle l'âge."""
+    from src.quality.quality_gate import run_quality_gate
+    from src.ingestion.cadastre_ingestion import refresh_cadastre_if_stale
+
+    # 1. Fraîcheur des Parquet locaux (ne doit pas re-télécharger si récents < 365j)
+    fresh = refresh_cadastre_if_stale(max_age_days=3650)
+    assert fresh["was_stale"] is False
+    assert fresh["refreshed"] is False
+    assert fresh["parcelles_age_days"] is not None
+    assert fresh["refil_age_days"] is not None
+
+    # 2. Détection automatique des violations cadastrales dans run_quality_gate
+    bad_item = {
+        "id": "bad_cad_1",
+        "source": "immonc",
+        "title": "Maison F4 Anse Vata",
+        "description": "Belle maison F4 avec jardin et piscine proche de la plage et des commerces à Nouméa.",
+        "category": "maison_villa",
+        "transactionType": "VENTE",
+        "currentPrice": 55_000_000,
+        "surfaceHabitable": 120.0,
+        "surfaceTerrain": 600.0,
+        "quartier": "Anse Vata",
+        "commune": "Nouméa",
+        "lat": -22.302,
+        "lon": 166.444,
+        "precisionScore": 60,
+        "precisionLevel": "LOTISSEMENT_CADASTRE",
+        "isCadastreCertifie": False,
+        "cadastreLotissement": None,
+        "surfaceEcartStatus": "COPROPRIETE",
+        "refilLivraison": "2026",
+        "refilGestion": "SERAIL",
+        "structuredDescription": [{"title": "Synthèse", "items": ["ok"]}],
+        "agencyPhone": "24.10.10",
+    }
+    _pub, _quar, rep = run_quality_gate([bad_item])
+    warns = " ".join(rep.get("warnReasons") or [])
+    assert "CADASTRE_REFIL_FAKE_META" in warns
+    assert "CADASTRE_VILLA_COPRO_FP" in warns
+    assert "CADASTRE_LOTISS_MISSING" in warns
+    assert rep["cadastreCoverage"]["invariants"]["fakeRefilMetaCount"] == 1
+    assert rep["cadastreCoverage"]["invariants"]["villaCoproFpCount"] == 1
+    assert rep["cadastreCoverage"]["invariants"]["lotissMissingNameCount"] == 1
+
+
+
 

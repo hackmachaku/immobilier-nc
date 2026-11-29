@@ -503,15 +503,26 @@ def _evaluate_db_quality_quick(
             "chargesMensuelles": int(row["charges_mensuelles_xpf"]) if (row.get("charges_mensuelles_xpf") is not None and not pd.isna(row["charges_mensuelles_xpf"])) else None,
             "rooms": int(row["rooms"]) if (row.get("rooms") is not None and not pd.isna(row["rooms"])) else None,
             "bedrooms": int(row["bedrooms"]) if (row.get("bedrooms") is not None and not pd.isna(row["bedrooms"])) else None,
+            "commune": str(row.get("commune") or "Nouméa"),
             "quartier": str(row.get("quartier") or ""),
             "lat": lat_val,
             "lon": lon_val,
             "precisionScore": int(row["precision_score"]) if (row.get("precision_score") is not None and not pd.isna(row["precision_score"])) else 40,
+            "precisionLevel": str(row.get("precision_level") or "QUARTIER_DEFAULT"),
+            "precisionDetail": str(row.get("precision_detail") or ""),
             "isDefaultImage": is_def,
             "agencyPhone": str(row.get("direct_phone") or "Non renseigné"),
             "directContacts": [{"phone": row["direct_phone"]}] if (row.get("direct_phone") and not pd.isna(row["direct_phone"])) else [],
             "structuredDescription": sd_map.get(lid, []),
         })
+
+    # Enrichissement cadastral & REFIL v3 avant évaluation Quality Gate (vérifie tous les invariants fonciers à l'import)
+    try:
+        from src.analysis.cadastre_enrichment import enrich_listings
+        if any(x.get("lat") is not None and x.get("lon") is not None for x in items):
+            items = enrich_listings(items)
+    except Exception as exc:
+        logger.warning(f"Enrichissement cadastral post-import ignoré : {exc}")
 
     pub, _quar, rep = run_quality_gate(items, canary_report=canary_report)
     return pub, rep
@@ -522,6 +533,8 @@ def run_post_import_control(
     listing_ids: Optional[List[str]] = None,
     batch_tag: str = "import",
     run_geo: bool = True,
+    refresh_cadastre_sources: bool = True,
+    cadastre_max_age_days: int = 30,
     rebuild_ai_cache: bool = True,
     run_canary: bool = False,
     canary_per_portal: int = 5,
@@ -531,11 +544,13 @@ def run_post_import_control(
     """
     Point unique du contrôle qualité automatique post-import.
     Garantit qu'à CHAQUE import :
+    - Les référentiels Cadastre NC & REFIL DITTT sont rafraîchis automatiquement si âgés de > 30 jours (data.gouv.nc)
     - Les annonces sont assainies (CP1252, HTML, photos dédupliquées, surfaces, meublé, étages, SDB, agences, hors-périmètre)
+    - La géolocalisation haute précision v3 (11 niveaux : EXIF, NIC, REFIL, BAN, Convergence, Rue, Lot, Portail, Lotissement) est exécutée
     - Le cache sémantique v4.1 est synchronisé
-    - La géolocalisation haute précision REFIL / Cadastre est mise à jour (si run_geo=True)
+    - L'enrichissement cadastral v3 & ses invariants qualité sont validés par le Quality Gate (PASS / WARN / BLOCK)
     - Un contrôle Canari live contre les sites sources est exécuté (si run_canary=True)
-    - Le Quality Gate évalue l'état (PASS / WARN / BLOCK) et archive le rapport.
+    - Le rapport complet (incluant cadastre_coverage & cadastre_referentials) est archivé.
     """
     t0 = time.time()
     database = db or PropertyDatabase()
@@ -543,7 +558,16 @@ def run_post_import_control(
     # 1. Assainissement déterministe
     san_stats = sanitize_duckdb_active_listings(database, listing_ids=listing_ids)
 
-    # 2. Enrichissement géolocalisation haute précision v2 (7 niveaux avec caches persistants DuckDB)
+    # 1b. Rafraîchissement périodique automatique des Parquet Cadastre NC & REFIL DITTT (tous les 30 jours)
+    cadastre_ref_status = None
+    if refresh_cadastre_sources and run_geo and listing_ids is None:
+        try:
+            from src.ingestion.cadastre_ingestion import refresh_cadastre_if_stale
+            cadastre_ref_status = refresh_cadastre_if_stale(max_age_days=cadastre_max_age_days)
+        except Exception as exc:
+            logger.warning(f"Vérification fraîcheur référentiels Cadastre/REFIL ignorée : {exc}")
+
+    # 2. Enrichissement géolocalisation haute précision v3 (11 niveaux avec caches persistants DuckDB)
     geo_stats = None
     if run_geo:
         try:
@@ -565,7 +589,7 @@ def run_post_import_control(
         except Exception as exc:
             logger.warning(f"Post-import rebuild cache v4.1 ignoré : {exc}")
 
-    # 4. Évaluation Quality Gate + Contrôle Canari live optionnel
+    # 4. Évaluation Quality Gate (incluant enrichissement & invariants Cadastre v3) + Contrôle Canari live optionnel
     canary_report = load_latest_canary_report()
     pub_items, q_report = _evaluate_db_quality_quick(
         database, listing_ids=listing_ids, canary_report=canary_report
@@ -587,7 +611,9 @@ def run_post_import_control(
         "duration_seconds": duration_s,
         "scope": f"{len(listing_ids)} annonces (incrémental)" if listing_ids else "base complète",
         "sanitization": san_stats,
+        "cadastre_referentials": cadastre_ref_status,
         "geo_precision": geo_stats,
+        "cadastre_coverage": q_report.get("cadastreCoverage", {}),
         "ai_cache_updated": cached_n,
         "gate_status": q_report.get("gateStatus", "PASS"),
         "block_reasons": q_report.get("blockReasons", []),
@@ -612,6 +638,8 @@ def run_post_import_control(
                     "avg_score": result["summary"].get("avgScore"),
                     "published": result["summary"].get("publishedCount"),
                     "quarantined": result["summary"].get("quarantinedCount"),
+                    "cadastre_certified": result["cadastre_coverage"].get("certifiedNicCount"),
+                    "cadastre_sections": result["cadastre_coverage"].get("verifiedSectionCount"),
                     "canary_freshness_pct": result["canary_freshness_pct"],
                     "sanitized": san_stats.get("sanitized", 0),
                     "deactivated_out_of_scope": san_stats.get("deactivated_out_of_scope", 0),
