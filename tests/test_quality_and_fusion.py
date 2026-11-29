@@ -218,16 +218,101 @@ def test_auto_quality_control_runs_on_every_import(tmp_path):
 
 
 def test_geo_precision_v2_street_and_lotissement_extraction():
-    """Vérifie l'extraction propre de noms de rues et la résolution de lotissements cadastraux."""
+    """Vérifie l'extraction propre de noms de rues (anti-proximité & anti-footers) et la résolution de lotissements."""
     from src.analysis.geo_precision_enricher import GeoPrecisionEnricher
 
     assert GeoPrecisionEnricher.extract_street_reference("Bureau idéalement situé rue Jules Ferry à Nouméa") == "rue Jules Ferry"
-    assert GeoPrecisionEnricher.extract_street_reference("Appartement proche promenade Pierre Vernier avec vue") == "promenade Pierre Vernier"
+    assert GeoPrecisionEnricher.extract_street_reference("Appartement situé promenade Pierre Vernier avec vue") == "promenade Pierre Vernier"
+    assert GeoPrecisionEnricher.extract_street_reference("À seulement 50 mètres de la promenade Pierre Vernier") is None
     assert GeoPrecisionEnricher.extract_street_reference("Maison dans une rue calme sans issue") is None
+    assert GeoPrecisionEnricher.extract_street_reference("Bel F2 Centre-Ville.\nContact : Agence\nAdresse : 38 route de l'Anse Vata") is None
 
     enr = GeoPrecisionEnricher()
     assert len(enr.lotissement_entries) > 100
     assert enr._coords_in_commune(-22.302, 166.444, "NOUMEA") is True
     assert enr._coords_in_commune(-22.302, 166.444, "PAITA") is False
+
+
+def test_cadastre_v3_guards_and_contextual_fusion():
+    """Tests anti-régression Lots 1-3 : Unicode, NIC explicite, anti-faux-positifs, contexte honnête & fusion."""
+    from src.reference.geo import normalize_text
+    from src.analysis.geo_precision_enricher import GeoPrecisionEnricher
+    from src.analysis.cadastre_enrichment import get_cadastre_index
+
+    # 1. Bug Unicode apostrophe courbe U+2019 (ne doit jamais fusionner "l’immeuble" -> "limmeuble")
+    assert normalize_text("l’immeuble Oregon à Nouméa") == "l immeuble oregon a noumea"
+
+    # 2. Extracteur NIC explicite (rejette 0000-*)
+    assert GeoPrecisionEnricher.extract_cadastre_nic_reference("Terrain Lot 178 – NIC 445223-8372 à Apogoti") == "445223-8372"
+    assert GeoPrecisionEnricher.extract_cadastre_nic_reference("Parcelle fantôme NIC 0000-001595") is None
+
+    enr = GeoPrecisionEnricher()
+    # 3. Exclusion des lots locatifs/copropriété sur appartements
+    assert enr.extract_cadastre_lot_reference("Lot n°1 : En rez-de-chaussée, un appartement F3 de 62m²", property_type="APPARTEMENT") is None
+    assert enr.extract_cadastre_lot_reference("Terrain nu Lot n° 27 lotissement Cap Apogoti", property_type="TERRAIN") == "27"
+
+    # 4. Verrouillage Brousse / Hors-NC sur lotissements (zéro téléportation Papeete->Koumac ou Koné->La Foa)
+    assert enr.match_lotissement_cadastre("Zone Industriel de Tipaerui, Papeete, Polynésie Française", commune="AUTRE", quartier="Secteur Calédonien") is None
+    assert enr.match_lotissement_cadastre("Maison F5 proche du collège", commune="AUTRE", quartier="Koné") is None
+    assert enr.match_lotissement_cadastre("Appartement F3 Faubourg Blanchot", commune="NOUMEA", quartier="Faubourg Blanchot") is None
+
+    # 5. Enrichissement cadastral honnête & fixes FP-2 / FP-3 / FN-1 / FP-9
+    cad = get_cadastre_index()
+
+    # 5a. Maison F4 certifiée ne doit JAMAIS être classée COPROPRIETE
+    villa = cad.enrich_listing({
+        "id": "test_villa_f4",
+        "title": "Vente Maison F4 avec jardin",
+        "category": "maison_villa",
+        "commune": "Nouméa",
+        "quartier": "Trianon",
+        "lat": -22.2882,
+        "lon": 166.4472,
+        "surfaceHabitable": 110,
+        "surfaceTerrain": 650,
+        "precisionLevel": "METRIQUE_GPS",
+        "precisionScore": 95,
+    })
+    assert villa["isCadastreCertifie"] is True
+    assert villa["surfaceEcartStatus"] != "COPROPRIETE"
+    assert villa["refilLivraison"] is None
+    assert villa["refilGestion"] is None
+
+    # 5b. Bureau certifié sans surfaceTerrain ne doit JAMAIS produire ECART_MAJEUR (-99%)
+    bureau = cad.enrich_listing({
+        "id": "test_bureau_refil",
+        "title": "Location Bureau F3 75 m²",
+        "category": "local_commercial",
+        "commune": "Nouméa",
+        "quartier": "Quartier Latin",
+        "lat": -22.2755,
+        "lon": 166.4460,
+        "surfaceHabitable": 75,
+        "surfaceTerrain": 0,
+        "precisionLevel": "IMMEUBLE_REFIL",
+        "precisionScore": 85,
+    })
+    assert bureau["isCadastreCertifie"] is True
+    assert bureau["surfaceEcartStatus"] == "ASSIETTE_FONCIERE"
+
+    # 5c. LOTISSEMENT_CADASTRE conserve son cadastreLotissement + vraie section + fusionne commune='Autre' sans inventer de NIC
+    lotiss_item = cad.enrich_listing({
+        "id": "test_lotiss_ctx",
+        "title": "Terrain Lotissement Les Hauts de Koé",
+        "category": "terrain",
+        "commune": "Autre",
+        "quartier": "Secteur Calédonien",
+        "lat": -22.1725,
+        "lon": 166.4630,
+        "precisionLevel": "LOTISSEMENT_CADASTRE",
+        "precisionScore": 60,
+        "precisionDetail": "Lotissement cadastral : LOTISSEMENT LES HAUTS DE KOE (~150m)",
+    })
+    assert lotiss_item["isCadastreCertifie"] is False
+    assert lotiss_item["cadastreNic"] is None
+    assert lotiss_item["cadastreLotissement"] == "LOTISSEMENT LES HAUTS DE KOE"
+    assert lotiss_item["lotissementParcelCount"] and lotiss_item["lotissementParcelCount"] > 5
+    assert lotiss_item["commune"] == "Dumbéa"
+
 
 

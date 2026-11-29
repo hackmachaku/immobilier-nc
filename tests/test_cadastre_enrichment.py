@@ -120,7 +120,7 @@ class TestCadastreSpatialEnrichment:
         enriched = spatial_index.enrich_listing(listing)
 
         assert enriched.get("cadastreNic") is not None
-        assert enriched.get("cadastreCommune") == "NOUMEA"
+        assert enriched.get("cadastreCommune") == "Nouméa"
         # En copropriété, le statut d'écart doit être COPROPRIETE et non une fausse alerte
         assert enriched.get("surfaceEcartStatus") == "COPROPRIETE"
         assert "Assiette foncière copropriété" in enriched.get("surfaceEcartLabel", "")

@@ -447,13 +447,17 @@
             <option value="manual">✍️ Saisies manuelles</option>
           </select>
 
-          <!-- FILTRE PRÉCISION GÉOGRAPHIQUE HAUTE FIDÉLITÉ -->
+          <!-- FILTRE PRÉCISION GÉOGRAPHIQUE & CADASTRE -->
           <select id="precisionFilter" onchange="filterListings()" class="px-3 py-1.5 rounded-lg bg-emerald-950/40 border border-emerald-500/40 text-xs text-emerald-200 font-semibold focus:outline-none focus:ring-1 focus:ring-emerald-400">
             <option value="all">🎯 Toute précision géo</option>
-            <option value="high">🟢 Haute précision (≥ 80% REFIL / GPS)</option>
-            <option value="gps">🟢 Certifié GPS Photo (95%)</option>
+            <option value="certified">✅ Parcelles Certifiées NIC (≥ 70%)</option>
+            <option value="precise60">📍 Toutes Précises (≥ 60%)</option>
+            <option value="gps">🟢 GPS Photo EXIF (95%)</option>
             <option value="refil">🔵 Immeuble REFIL (85%)</option>
-            <option value="lot">🟣 Lot Cadastre (70%)</option>
+            <option value="rue">🛣️ Rue Géocodée BAN/OSM (72%)</option>
+            <option value="lot">🟣 Lot / NIC / Convergence Cadastre</option>
+            <option value="portail">🗺️ GPS Portail vérifié (65%)</option>
+            <option value="lotissement">🏘️ Lotissement Cadastral (60%)</option>
           </select>
 
           <select id="sortFilter" onchange="filterListings()" class="px-3 py-1.5 rounded-lg bg-slate-800 border border-[var(--border)] text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-sky-500">
@@ -3302,14 +3306,22 @@
         if (precision !== 'all') {
           const score = item.precisionScore || 40;
           const level = item.precisionLevel || 'QUARTIER_DEFAULT';
-          if (precision === 'high') {
-            matchesPrecision = score >= 80 || level === 'METRIQUE_GPS' || level === 'IMMEUBLE_REFIL';
+          if (precision === 'certified' || precision === 'high') {
+            matchesPrecision = item.isCadastreCertifie === true;
+          } else if (precision === 'precise60') {
+            matchesPrecision = score >= 60;
           } else if (precision === 'gps') {
-            matchesPrecision = score >= 95 || level === 'METRIQUE_GPS';
+            matchesPrecision = level === 'METRIQUE_GPS' || score >= 95;
           } else if (precision === 'refil') {
             matchesPrecision = level === 'IMMEUBLE_REFIL';
+          } else if (precision === 'rue') {
+            matchesPrecision = level === 'RUE_GEOCODEE' || level === 'ADRESSE_EXACTE';
           } else if (precision === 'lot') {
-            matchesPrecision = level === 'LOT_CADASTRE' || (item.cadastreLot && item.cadastreLot.length > 0);
+            matchesPrecision = level === 'LOT_CADASTRE' || level === 'NIC_EXPLICITE' || level === 'PARCELLE_CONVERGENCE';
+          } else if (precision === 'portail') {
+            matchesPrecision = level === 'GPS_PORTAIL';
+          } else if (precision === 'lotissement') {
+            matchesPrecision = level === 'LOTISSEMENT_CADASTRE';
           }
         }
 
@@ -3320,6 +3332,13 @@
           normStr(item.source).includes(search) ||
           normStr(item.agencyName).includes(search) ||
           normStr(item.description).includes(search) ||
+          normStr(item.cadastreNic).includes(search) ||
+          normStr(item.cadastreLot).includes(search) ||
+          normStr(item.cadastreSection).includes(search) ||
+          normStr(item.cadastreLotissement).includes(search) ||
+          normStr(item.cadastreCommune).includes(search) ||
+          normStr(item.refilNom).includes(search) ||
+          normStr(item.adresseOfficielle).includes(search) ||
           (item.agencyPhone && item.agencyPhone.includes(search));
 
         let matchesPrice = true;
@@ -3839,17 +3858,32 @@
                   <div class="text-slate-300 font-medium">${item.priceM2 ? Math.round(item.priceM2).toLocaleString('fr-FR') + (isLoc ? ' F/m²/mois' : ' F/m²') : ''}</div>
                 </div>
 
-                <!-- CADASTRE & REFIL BADGE BLOCK -->
-                ${item.cadastreNic || item.refilNom ? `
-                  <div class="mt-2.5 pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-1 text-[10.5px]">
-                    ${item.cadastreNic ? `
-                      <span class="inline-flex items-center gap-1 font-mono text-emerald-300 bg-emerald-950/40 px-1.5 py-0.5 rounded border border-emerald-800/40" title="Numéro d'Identification Cadastrale officiel : ${item.cadastreNic}${item.cadastreLot ? ' • Lot ' + item.cadastreLot : ''}">
-                        🏛️ NIC ${item.cadastreNic}${item.cadastreLot ? ' • Lot ' + item.cadastreLot : ''}
+                <!-- CADASTRE & REFIL BADGE BLOCK (CERTIFIÉ OU CONTEXTE VÉRIFIÉ) -->
+                ${(item.cadastreNic || item.refilNom || item.cadastreLotissement || item.cadastreSection || item.isTerreCoutumiere) ? `
+                  <div class="mt-2.5 pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-1 text-[10.5px]">
+                    ${item.isCadastreCertifie && item.cadastreNic ? `
+                      <span class="inline-flex items-center gap-1 font-mono text-emerald-300 bg-emerald-950/40 px-1.5 py-0.5 rounded border border-emerald-800/40" title="Parcelle certifiée Cadastre NC — NIC ${escapeHtmlUi(item.cadastreNic)}${item.cadastreLot ? ' • Lot ' + escapeHtmlUi(item.cadastreLot) : ''} (${escapeHtmlUi(item.cadastreCommune || '')} / ${escapeHtmlUi(item.cadastreSection || '')})">
+                        🏛️ NIC ${escapeHtmlUi(item.cadastreNic)}${item.cadastreLot ? ' • Lot ' + escapeHtmlUi(item.cadastreLot) : ''}
+                      </span>
+                    ` : ''}
+                    ${item.cadastreLotissement ? `
+                      <span class="inline-flex items-center gap-1 text-sky-300 bg-sky-950/40 px-1.5 py-0.5 rounded border border-sky-800/40 max-w-[195px] truncate" title="Lotissement cadastral officiel : ${escapeHtmlUi(item.cadastreLotissement)}${item.lotissementParcelCount ? ' (' + item.lotissementParcelCount + ' lots, méd. ' + (item.lotissementMedianSurfaceM2 || '?') + ' m²)' : ''}">
+                        🏘️ ${escapeHtmlUi(item.cadastreLotissement)}
+                      </span>
+                    ` : ''}
+                    ${item.cadastreSection ? `
+                      <span class="inline-flex items-center gap-1 text-slate-300 bg-slate-900/70 px-1.5 py-0.5 rounded border border-slate-700/60 max-w-[190px] truncate" title="Commune & Section cadastrale : ${escapeHtmlUi(item.cadastreCommune || item.commune)} • ${escapeHtmlUi(item.cadastreSection)}${item.cadastreSectionPurity ? ' (pureté ' + item.cadastreSectionPurity + '%)' : ''}">
+                        📐 ${escapeHtmlUi(item.cadastreCommune || item.commune)} • ${escapeHtmlUi(item.cadastreSection)}
                       </span>
                     ` : ''}
                     ${item.refilNom ? `
-                      <span class="inline-flex items-center gap-1 text-indigo-300 bg-indigo-950/40 px-1.5 py-0.5 rounded border border-indigo-800/40 max-w-[170px] truncate" title="Résidence officielle REFIL : ${item.refilNom} (${item.refilAdresse || ''})">
-                        🏢 ${item.refilNom}${item.refilLivraison ? ' (' + item.refilLivraison + ')' : ''}
+                      <span class="inline-flex items-center gap-1 text-indigo-300 bg-indigo-950/40 px-1.5 py-0.5 rounded border border-indigo-800/40 max-w-[175px] truncate" title="Immeuble officiel REFIL : ${escapeHtmlUi(item.refilNom)}${item.refilAdresse ? ' — ' + escapeHtmlUi(item.refilAdresse) : ''}">
+                        🏢 ${escapeHtmlUi(item.refilNom)}
+                      </span>
+                    ` : ''}
+                    ${item.isTerreCoutumiere ? `
+                      <span class="inline-flex items-center gap-1 text-amber-300 bg-amber-950/40 px-1.5 py-0.5 rounded border border-amber-700/50 font-semibold" title="Secteur cadastral à dominante Terre Coutumière (statut foncier particulier NC)">
+                        ⚠️ Terre Coutumière
                       </span>
                     ` : ''}
                   </div>
@@ -3857,19 +3891,19 @@
 
                 <!-- PRECISION DETAIL AUDIT ROW -->
                 ${item.precisionDetail ? `
-                  <div class="mt-1.5 text-[10.5px] text-slate-300 flex items-center justify-between gap-1 bg-slate-900/50 px-2 py-1 rounded border border-slate-800/80" title="${item.precisionDetail}">
+                  <div class="mt-1.5 text-[10.5px] text-slate-300 flex items-center justify-between gap-1 bg-slate-900/50 px-2 py-1 rounded border border-slate-800/80" title="${escapeHtmlUi(item.precisionDetail)}">
                     <span class="flex items-center gap-1.5 truncate">
                       <span class="w-2 h-2 rounded-full ${item.precisionDot || 'bg-slate-400'} shrink-0"></span>
-                      <span class="truncate">${item.precisionDetail}</span>
+                      <span class="truncate">${escapeHtmlUi(item.precisionDetail)}</span>
                     </span>
                     <span class="font-bold text-sky-400 shrink-0 text-[10px]">${item.precisionScore ? item.precisionScore + '%' : ''}</span>
                   </div>
                 ` : ''}
 
                 <!-- DIAGNOSTIC SURFACE CADASTRE -->
-                ${item.surfaceEcartStatus && item.surfaceEcartStatus !== 'NON_EVALUABLE' ? `
-                  <div class="mt-1.5 text-[10px] ${item.surfaceEcartStatus === 'CONFORME' ? 'text-emerald-400 bg-emerald-950/30 border-emerald-800/30' : (item.surfaceEcartStatus === 'COPROPRIETE' ? 'text-slate-400 bg-slate-900/40 border-slate-800' : (item.surfaceEcartStatus === 'ECART_MINEUR' ? 'text-sky-300 bg-sky-950/30 border-sky-800/30' : 'text-amber-300 bg-amber-950/30 border-amber-800/30'))} px-2 py-0.5 rounded border flex items-center justify-between">
-                    <span class="truncate">${item.surfaceEcartLabel || ''}</span>
+                ${item.isCadastreCertifie && item.surfaceEcartStatus && item.surfaceEcartStatus !== 'NON_EVALUABLE' ? `
+                  <div class="mt-1.5 text-[10px] ${item.surfaceEcartStatus === 'CONFORME' ? 'text-emerald-400 bg-emerald-950/30 border-emerald-800/30' : ((item.surfaceEcartStatus === 'COPROPRIETE' || item.surfaceEcartStatus === 'ASSIETTE_FONCIERE') ? 'text-slate-300 bg-slate-900/50 border-slate-700/70' : (item.surfaceEcartStatus === 'ECART_MINEUR' ? 'text-sky-300 bg-sky-950/30 border-sky-800/30' : 'text-amber-300 bg-amber-950/30 border-amber-800/30'))} px-2 py-0.5 rounded border flex items-center justify-between">
+                    <span class="truncate">${escapeHtmlUi(item.surfaceEcartLabel || '')}</span>
                   </div>
                 ` : ''}
               </div>
@@ -4446,6 +4480,161 @@
             </div>
           </div>
 
+          <!-- BLOC FONCIER, CADASTRE & REFIL OFFICIEL (REMONTÉ EN HAUT DE FICHE) -->
+          ${(() => {
+            const isCert = item.isCadastreCertifie === true;
+            const isPrecCtx = !isCert && (item.precisionScore || 40) >= 60;
+            const statusBadge = isCert
+              ? `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/35">🟢 Parcelle Certifiée</span>`
+              : (isPrecCtx
+                ? `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/35">🔵 Contexte Cadastral Précis</span>`
+                : `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">⚪ Contexte Secteur</span>`);
+            const borderCls = isCert ? 'border-emerald-500/40' : (isPrecCtx ? 'border-sky-500/35' : 'border-slate-700/70');
+            const iconBg = isCert ? 'bg-emerald-500/20 text-emerald-400' : (isPrecCtx ? 'bg-sky-500/20 text-sky-300' : 'bg-slate-800 text-slate-400');
+            const purityTxt = item.cadastreSectionPurity ? ` (${Math.round(item.cadastreSectionPurity)}% cohérence)` : '';
+            const lotMeta = (item.lotissementParcelCount && item.lotissementMedianSurfaceM2)
+              ? `${item.lotissementParcelCount} lots • méd. ${Math.round(item.lotissementMedianSurfaceM2).toLocaleString('fr-FR')} m²`
+              : (item.lotissementParcelCount ? `${item.lotissementParcelCount} lots cadastrés` : '');
+            const refTitle = isCert && item.cadastreLot
+              ? `Lot N° ${escapeHtmlUi(item.cadastreLot)}`
+              : (item.cadastreLotissement ? escapeHtmlUi(item.cadastreLotissement) : 'Lot non certifié');
+            const refSub = isCert
+              ? escapeHtmlUi(item.cadastreLotissement || item.cadastreSection || 'Parcelle DITTT')
+              : (lotMeta || (isPrecCtx ? 'NIC non certifié sans n° de lot/voirie' : 'Nécessite adresse exacte ou lot'));
+            const areaTitle = isCert && item.cadastreContenance
+              ? escapeHtmlUi(item.cadastreContenance)
+              : (isCert && item.cadastreSurfaceM2
+                ? `${Math.round(item.cadastreSurfaceM2).toLocaleString('fr-FR')} m²`
+                : (item.lotissementMedianSurfaceM2 ? `~ ${Math.round(item.lotissementMedianSurfaceM2).toLocaleString('fr-FR')} m²` : 'Non rattachée'));
+            const areaSub = isCert && item.cadastreSurfaceM2
+              ? `~ ${Math.round(item.cadastreSurfaceM2).toLocaleString('fr-FR')} m² SIG (assiette)`
+              : (item.lotissementMedianSurfaceM2 ? 'Surface médiane du lotissement' : 'Inconnue sans parcelle certifiée');
+            return `
+          <div class="p-5 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-950 to-slate-900 border ${borderCls} space-y-3.5 shadow-lg">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b ${isCert ? 'border-emerald-900/40' : 'border-slate-800'}">
+              <div class="flex items-center gap-2.5">
+                <div class="w-8 h-8 rounded-lg ${iconBg} flex items-center justify-center font-bold text-base shadow-inner">
+                  🏛️
+                </div>
+                <div>
+                  <h4 class="text-sm font-bold text-white flex items-center gap-2 flex-wrap">
+                    Foncier, Cadastre &amp; Urbanisme Officiel
+                    ${statusBadge}
+                    ${item.isTerreCoutumiere ? `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">⚠️ Terre Coutumière</span>` : ''}
+                  </h4>
+                  <p class="text-[11px] text-slate-400">Données issues de la DITTT (parcelles_nc, REFIL) et cadastre.gouv.nc</p>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 flex-wrap">
+                ${(isCert && item.cadastreNic) ? `
+                  <span class="font-mono text-xs font-bold text-emerald-300 bg-emerald-950/60 px-2.5 py-1 rounded-lg border border-emerald-700/50">
+                    NIC : ${escapeHtmlUi(item.cadastreNic)}
+                  </span>
+                ` : `
+                  <span class="text-xs text-slate-300 bg-slate-800/80 border border-slate-700 px-2.5 py-1 rounded-lg flex items-center gap-1.5" title="${escapeHtmlUi(item.cadastreComment || '')}">
+                    <span>${isPrecCtx ? '📍 Contexte vérifié (NIC non certifié)' : '⚪ NIC non certifiable sans adresse'}</span>
+                  </span>
+                `}
+                ${(item.lat && item.lon) ? `
+                  <button onclick="viewOnMapAndTrace(${item.lat}, ${item.lon}, ${isCert})" class="px-3 py-1 rounded-lg ${isCert ? 'bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40' : 'bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/40'} text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm cursor-pointer">
+                    <span>${isCert ? '🗺️ Voir & Détourer sur la Carte' : (isPrecCtx ? '🗺️ Centrer la Zone sur la Carte' : '🗺️ Voir le Secteur sur la Carte')}</span>
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+
+            ${item.cadastreComment ? `
+              <div class="p-3 rounded-xl ${isCert ? 'bg-emerald-950/20 border-emerald-800/40' : (isPrecCtx ? 'bg-sky-950/25 border-sky-800/40' : 'bg-slate-800/40 border-slate-700/60')} border text-xs flex items-start gap-2.5">
+                <span class="text-base shrink-0 mt-0.5">${isCert ? '✅' : (isPrecCtx ? '📍' : 'ℹ️')}</span>
+                <div class="text-[11.5px] text-slate-300 leading-relaxed">
+                  ${escapeHtmlUi(item.cadastreComment)}
+                  ${item.adresseOfficielle ? `<div class="mt-1 text-emerald-300 font-semibold">📮 Adresse officielle fusionnée : ${escapeHtmlUi(item.adresseOfficielle)}</div>` : ''}
+                </div>
+              </div>
+            ` : ''}
+
+            <!-- 4 TUILES CADASTRE (VRAIE COMMUNE, VRAIE SECTION, LOT/LOTISSEMENT, CONTENANCE/TYPOLOGIE) -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
+                <span class="text-[10px] text-slate-400 block font-medium">Commune &amp; Section Cadastrale</span>
+                <span class="font-bold text-white text-sm block mt-0.5">${escapeHtmlUi(item.cadastreCommune || item.commune)}</span>
+                <span class="text-[10.5px] text-sky-400 block mt-0.5 truncate" title="${escapeHtmlUi(item.cadastreSection || item.quartier)}${purityTxt}">${escapeHtmlUi(item.cadastreSection || item.quartier)}${purityTxt}</span>
+              </div>
+
+              <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
+                <span class="text-[10px] text-slate-400 block font-medium">${isCert ? 'Référence Cadastrale' : 'Lotissement / Référence'}</span>
+                <span class="font-bold text-white text-sm block mt-0.5 truncate" title="${refTitle}">${refTitle}</span>
+                <span class="text-[10px] ${isCert ? 'text-emerald-400' : (item.cadastreLotissement ? 'text-sky-300' : 'text-slate-400')} block mt-0.5 truncate">${refSub}</span>
+              </div>
+
+              <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
+                <span class="text-[10px] text-slate-400 block font-medium">${isCert ? 'Contenance Légale (Acte)' : (item.lotissementMedianSurfaceM2 ? 'Surface Médiane Lotissement' : 'Contenance Cadastrale')}</span>
+                <span class="font-bold text-white text-sm block mt-0.5">${areaTitle}</span>
+                <span class="text-[10px] text-slate-400 block mt-0.5">${areaSub}</span>
+              </div>
+
+              <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
+                <span class="text-[10px] text-slate-400 block font-medium">Typologie Foncière NC</span>
+                <span class="font-bold ${item.isTerreCoutumiere ? 'text-amber-300' : 'text-white'} text-sm block mt-0.5">${escapeHtmlUi(item.cadastreTypologie || 'PRIVE')}</span>
+                <span class="text-[10px] ${item.isTerreCoutumiere ? 'text-amber-400' : 'text-indigo-300'} block mt-0.5">${item.isTerreCoutumiere ? 'Statut coutumier spécifique' : 'Régime Foncier DITTT'}</span>
+              </div>
+            </div>
+
+            <!-- DIAGNOSTIC DE SURFACE & COHÉRENCE (UNIQUEMENT SUR PARCELLES CERTIFIÉES) -->
+            ${(isCert && item.surfaceEcartLabel) ? `
+              <div class="p-3 rounded-xl ${item.surfaceEcartStatus === 'CONFORME' ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-300' : ((item.surfaceEcartStatus === 'COPROPRIETE' || item.surfaceEcartStatus === 'ASSIETTE_FONCIERE') ? 'bg-slate-900/60 border-slate-700/60 text-slate-200' : (item.surfaceEcartStatus === 'ECART_MINEUR' ? 'bg-sky-950/30 border-sky-500/30 text-sky-300' : 'bg-amber-950/30 border-amber-500/30 text-amber-300'))} border flex items-center justify-between text-xs flex-wrap gap-2">
+                <div class="flex items-center gap-2">
+                  <span class="font-bold">${escapeHtmlUi(item.surfaceEcartLabel)}</span>
+                </div>
+                ${item.surfaceEcartPct !== null && item.surfaceEcartPct !== undefined ? `
+                  <span class="px-2 py-0.5 rounded text-[11px] font-bold ${item.surfaceEcartStatus === 'CONFORME' ? 'bg-emerald-500/20 text-emerald-200' : 'bg-amber-500/20 text-amber-200'}">
+                    Écart : ${item.surfaceEcartPct > 0 ? '+' : ''}${item.surfaceEcartPct}% (${item.surfaceEcartM2 > 0 ? '+' : ''}${item.surfaceEcartM2} m²)
+                  </span>
+                ` : ''}
+              </div>
+            ` : ''}
+
+            <!-- REFIL : IMMEUBLE CERTIFIÉ OU RÉSIDENCES RÉPERTORIÉES SUR LA RUE -->
+            ${(isCert && item.refilNom) ? `
+              <div class="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-500/30 space-y-2">
+                <div class="flex items-center justify-between text-xs flex-wrap gap-2">
+                  <span class="font-bold text-indigo-300 flex items-center gap-1.5">
+                    🏢 Immeuble Répertorié REFIL DITTT : ${escapeHtmlUi(item.refilNom)}
+                  </span>
+                  <span class="text-[11px] text-indigo-200 bg-indigo-900/50 px-2 py-0.5 rounded">
+                    ${escapeHtmlUi(item.refilType || 'IMMEUBLE')}
+                  </span>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-300">
+                  <div><strong>Adresse officielle REFIL :</strong> ${escapeHtmlUi(item.refilAdresse || 'Non renseignée au REFIL')}</div>
+                  <div><strong>Quartier REFIL :</strong> ${escapeHtmlUi(item.refilQuartier || item.quartier)}</div>
+                </div>
+              </div>
+            ` : ((item.refilRueCandidates && item.refilRueCandidates.length > 0) ? `
+              <div class="p-3 rounded-xl bg-indigo-950/20 border border-indigo-500/25 text-[11.5px] text-slate-300 flex flex-wrap items-center gap-1.5">
+                <span class="font-bold text-indigo-300">🏢 Résidences REFIL situées sur cette rue :</span>
+                ${item.refilRueCandidates.map(rn => `<span class="px-2 py-0.5 rounded bg-indigo-950/60 border border-indigo-800/50 text-indigo-200 text-[10.5px]">${escapeHtmlUi(rn)}</span>`).join('')}
+              </div>
+            ` : '')}
+
+            <!-- URBANISME PUD INTERACTIF -->
+            <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800 text-xs space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-bold text-slate-200 flex items-center gap-1.5">
+                  📐 Urbanisme PUD (Plan d'Urbanisme Directeur)
+                </span>
+                <button onclick="loadPudDetailsForListing('${escapeHtmlUi(item.id)}')" id="btnPud_${item.id}" class="text-[11px] font-semibold text-sky-400 hover:text-sky-300 hover:underline inline-flex items-center gap-1 cursor-pointer">
+                  <span>Consulter les règles de zone</span>
+                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+                </button>
+              </div>
+              <div id="pudDetails_${item.id}" class="hidden pt-2 border-t border-slate-800 space-y-1.5 text-[11px] text-slate-300">
+                <!-- Rempli dynamiquement -->
+              </div>
+            </div>
+          </div>`;
+          })()}
+
           <!-- BLOC ANALYSE ÉCONOMIQUE & DIAGNOSTIC IA -->
           ${item.aiAnalysis ? `
             <div class="p-5 rounded-2xl bg-gradient-to-br from-indigo-950/40 via-slate-900 to-slate-950 border border-indigo-500/30 space-y-4">
@@ -4676,9 +4865,19 @@
                 <span class="text-[10px] text-slate-400 font-semibold uppercase tracking-wider block">Méthode de Positionnement</span>
                 <div class="flex items-center gap-2 font-bold text-white text-sm">
                   <span class="w-2.5 h-2.5 rounded-full ${item.precisionDot || 'bg-slate-400'} shrink-0"></span>
-                  <span>${item.precisionLevel === 'METRIQUE_GPS' ? 'Position Métrique Certifiée (GPS Photo)' : (item.precisionLevel === 'IMMEUBLE_REFIL' ? 'Immeuble / Copropriété REFIL DITTT' : (item.precisionLevel === 'LOT_CADASTRE' ? 'Parcelle / Lot Cadastral' : 'Approximation Secteur / Quartier'))}</span>
+                  <span>${({
+                    METRIQUE_GPS: 'Position Métrique Certifiée (EXIF GPS Photo)',
+                    NIC_EXPLICITE: 'Parcelle Certifiée par NIC Cadastral Officiel',
+                    IMMEUBLE_REFIL: 'Immeuble / Copropriété Certifié REFIL DITTT',
+                    ADRESSE_EXACTE: 'Adresse Numérotée Certifiée (BAN 988xx)',
+                    PARCELLE_CONVERGENCE: 'Parcelle Certifiée par Convergence Multi-Signaux',
+                    LOT_CADASTRE: 'Lot Cadastral Certifié (DITTT)',
+                    RUE_GEOCODEE: 'Rue / Voie Géocodée (BAN / OpenStreetMap)',
+                    GPS_PORTAIL: (item.isCadastreCertifie ? 'GPS Exact Portail Vérifié sur Cadastre' : 'GPS Portail Vérifié sur Terre Ferme (~150 m)'),
+                    LOTISSEMENT_CADASTRE: 'Lotissement Cadastral Officiel (~150 m)',
+                  })[item.precisionLevel] || 'Approximation Secteur / Quartier (~500 m)'}</span>
                 </div>
-                <p class="text-[11.5px] text-slate-300">${item.precisionDetail || 'Positionnement par défaut au centre du quartier.'}</p>
+                <p class="text-[11.5px] text-slate-300">${escapeHtmlUi(item.precisionDetail || 'Positionnement par défaut au centre du quartier.')}</p>
                 <div class="text-[10.5px] text-sky-400 font-mono pt-1">
                   GPS : ${item.lat ? item.lat.toFixed(6) : 'N/C'}, ${item.lon ? item.lon.toFixed(6) : 'N/C'}
                 </div>
@@ -4708,131 +4907,6 @@
                 </div>
               </div>
             </div>
-          </div>
-
-          <!-- BLOC FONCIER, CADASTRE & URBANISME OFFICIEL (GOUV NC) -->
-          <div class="p-5 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-950 to-slate-900 border border-emerald-500/30 space-y-4 shadow-lg">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b ${item.precisionScore <= 50 ? 'border-slate-800' : 'border-emerald-900/40'}">
-              <div class="flex items-center gap-2.5">
-                <div class="w-8 h-8 rounded-lg ${item.precisionScore <= 50 ? 'bg-slate-800 text-slate-400' : 'bg-emerald-500/20 text-emerald-400'} flex items-center justify-center font-bold text-base shadow-inner">
-                  🏛️
-                </div>
-                <div>
-                  <h4 class="text-sm font-bold text-white flex items-center gap-2">
-                    Foncier, Cadastre & Urbanisme Officiel
-                    ${item.precisionScore <= 50 
-                      ? `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">⚪ Précision Secteur</span>`
-                      : `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">🟢 Parcelle Certifiée</span>`}
-                  </h4>
-                  <p class="text-[11px] text-slate-400">Données issues de la DITTT, cadastre.gouv.nc et de l'Open Data Nouvelle-Calédonie</p>
-                </div>
-              </div>
-              <div class="flex items-center gap-2 flex-wrap">
-                ${(item.precisionScore > 50 && item.cadastreNic) ? `
-                  <span class="font-mono text-xs font-bold text-emerald-300 bg-emerald-950/60 px-2.5 py-1 rounded-lg border border-emerald-700/50">
-                    NIC : ${item.cadastreNic}
-                  </span>
-                ` : `
-                  <span class="text-xs text-slate-400 bg-slate-800/80 border border-slate-700 px-2.5 py-1 rounded-lg flex items-center gap-1.5" title="L'agence n'ayant pas mentionné d'adresse exacte ni de nom de résidence, la parcelle précise n'est pas certifiée.">
-                    <span>⚪ Parcelle non certifiable sans adresse</span>
-                  </span>
-                `}
-                ${(item.lat && item.lon) ? `
-                  <button onclick="viewOnMapAndTrace(${item.lat}, ${item.lon}, ${item.precisionScore > 50})" class="px-3 py-1 rounded-lg ${item.precisionScore <= 50 ? 'bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/40' : 'bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40'} text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm cursor-pointer">
-                    <span>${item.precisionScore <= 50 ? '🗺️ Voir le Secteur sur la Carte' : '🗺️ Voir & Détourer sur la Carte'}</span>
-                  </button>
-                ` : ''}
-              </div>
-            </div>
-
-            ${item.precisionScore <= 50 ? `
-              <!-- AVERTISSEMENT PRÉCISION SECTEUR -->
-              <div class="p-3 rounded-xl bg-slate-800/40 border border-slate-700/60 text-xs flex items-start gap-2.5">
-                <span class="text-base shrink-0 mt-0.5">ℹ️</span>
-                <div class="text-[11.5px] text-slate-300 leading-relaxed">
-                  <strong class="text-white">Localisation indicative à l'échelle du secteur (${item.quartier || item.commune}) :</strong>
-                  L'agence immobilière n'ayant pas communiqué d'adresse précise, de nom de copropriété ou de référence cadastrale, ce bien est positionné au centre du quartier (marge d'incertitude : ~300 à 800 m).
-                  Le lot cadastral individuel et la copropriété exacte ne peuvent pas être certifiés sans adresse.
-                </div>
-              </div>
-            ` : ''}
-
-            <!-- TUILES CADASTRE ET REFIL -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-              <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
-                <span class="text-[10px] text-slate-400 block font-medium">Référence Cadastrale</span>
-                <span class="font-bold text-white text-sm block mt-0.5">${item.precisionScore > 50 && item.cadastreLot ? 'Lot N° ' + item.cadastreLot : (item.precisionScore <= 50 ? 'Non certifiée' : 'Parcelle active')}</span>
-                <span class="text-[10px] ${item.precisionScore > 50 ? 'text-emerald-400' : 'text-slate-400'} block mt-0.5 truncate">${item.precisionScore > 50 ? (item.cadastreLotissement || item.cadastreSection || 'Section non nommée') : 'Nécessite adresse exacte'}</span>
-              </div>
-
-              <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
-                <span class="text-[10px] text-slate-400 block font-medium">Contenance Légale (Acte)</span>
-                <span class="font-bold text-white text-sm block mt-0.5">${item.precisionScore > 50 && item.cadastreContenance ? item.cadastreContenance : (item.precisionScore > 50 && item.cadastreSurfaceM2 ? item.cadastreSurfaceM2.toLocaleString('fr-FR') + ' m²' : (item.precisionScore <= 50 ? 'Non rattachée' : 'N/C'))}</span>
-                <span class="text-[10px] text-slate-400 block mt-0.5">${item.precisionScore > 50 && item.cadastreSurfaceM2 ? '~ ' + Math.round(item.cadastreSurfaceM2).toLocaleString('fr-FR') + ' m² SIG' : (item.precisionScore <= 50 ? 'Inconnue sans lot' : 'Surface acte officiel')}</span>
-              </div>
-
-              <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
-                <span class="text-[10px] text-slate-400 block font-medium">Commune & Section</span>
-                <span class="font-bold text-white text-sm block mt-0.5">${item.cadastreCommune || item.commune}</span>
-                <span class="text-[10px] text-sky-400 block mt-0.5">${item.cadastreSection || item.quartier}</span>
-              </div>
-
-              <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
-                <span class="text-[10px] text-slate-400 block font-medium">Typologie Foncière</span>
-                <span class="font-bold text-white text-sm block mt-0.5">${item.cadastreTypologie || 'Propriété Privée'}</span>
-                <span class="text-[10px] text-indigo-300 block mt-0.5">Régime Foncier NC</span>
-              </div>
-            </div>
-
-            <!-- DIAGNOSTIC DE SURFACE & COHÉRENCE -->
-            ${(item.precisionScore > 50 && item.surfaceEcartLabel) ? `
-              <div class="p-3 rounded-xl ${item.surfaceEcartStatus === 'CONFORME' ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-300' : (item.surfaceEcartStatus === 'COPROPRIETE' ? 'bg-slate-900/60 border-slate-700/60 text-slate-300' : (item.surfaceEcartStatus === 'ECART_MINEUR' ? 'bg-sky-950/30 border-sky-500/30 text-sky-300' : 'bg-amber-950/30 border-amber-500/30 text-amber-300'))} border flex items-center justify-between text-xs flex-wrap gap-2">
-                <div class="flex items-center gap-2">
-                  <span class="font-bold">${item.surfaceEcartLabel}</span>
-                </div>
-                ${item.surfaceEcartPct !== null ? `
-                  <span class="px-2 py-0.5 rounded text-[11px] font-bold ${item.surfaceEcartStatus === 'CONFORME' ? 'bg-emerald-500/20 text-emerald-200' : 'bg-amber-500/20 text-amber-200'}">
-                    Écart : ${item.surfaceEcartPct > 0 ? '+' : ''}${item.surfaceEcartPct}% (${item.surfaceEcartM2 > 0 ? '+' : ''}${item.surfaceEcartM2} m²)
-                  </span>
-                ` : ''}
-              </div>
-            ` : ''}
-
-            <!-- REFIL : INFORMATIONS IMMEUBLE & COPROPRIÉTÉ -->
-            ${(item.precisionScore > 50 && item.refilNom) ? `
-              <div class="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-500/30 space-y-2">
-                <div class="flex items-center justify-between text-xs">
-                  <span class="font-bold text-indigo-300 flex items-center gap-1.5">
-                    🏢 Immeuble Répertorié REFIL : ${item.refilNom}
-                  </span>
-                  <span class="text-[11px] text-indigo-200 bg-indigo-900/50 px-2 py-0.5 rounded">
-                    ${item.refilType || 'Copropriété'}
-                  </span>
-                </div>
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-slate-300">
-                  <div><strong>Adresse :</strong> ${item.refilAdresse || item.quartier}</div>
-                  <div><strong>Construction / Livraison :</strong> ${item.refilLivraison ? 'Année ' + item.refilLivraison : 'Référencée REFIL'}</div>
-                  <div><strong>Gestion :</strong> ${item.refilGestion || 'Copropriété privée'}</div>
-                </div>
-              </div>
-            ` : ''}
-
-            <!-- URBANISME PUD INTERACTIF -->
-            <div class="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 text-xs space-y-2">
-              <div class="flex items-center justify-between">
-                <span class="font-bold text-slate-200 flex items-center gap-1.5">
-                  📐 Urbanisme PUD (Plan d'Urbanisme Directeur)
-                </span>
-                <button onclick="loadPudDetailsForListing('${escapeHtmlUi(item.id)}')" id="btnPud_${item.id}" class="text-[11px] font-semibold text-sky-400 hover:text-sky-300 hover:underline inline-flex items-center gap-1">
-                  <span>Consulter les règles de zone</span>
-                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
-                </button>
-              </div>
-              <div id="pudDetails_${item.id}" class="hidden pt-2 border-t border-slate-800 space-y-1.5 text-[11px] text-slate-300">
-                <!-- Rempli dynamiquement -->
-              </div>
-            </div>
-
           </div>
 
           <!-- CONTACT & ACTIONS DIRECTES -->
@@ -5861,43 +5935,46 @@
                 <span style="font-size: 9px; color: #94a3b8;">${item.photoBadge || ''}</span>
               </div>
             ` : ''}
-            ${(item.precisionScore > 50 && (item.cadastreNic || item.cadastre_nic)) ? `
-              <div style="font-size: 10px; color: #38bdf8; background: rgba(14, 165, 233, 0.12); border: 1px solid rgba(14, 165, 233, 0.3); border-radius: 6px; padding: 4px 6px; margin-bottom: 6px;">
-                <div style="font-weight: 700; display: flex; align-items: center; gap: 4px;">
-                  <span>🏛️ Cadastre : NIC ${item.cadastreNic || item.cadastre_nic}</span>
+            ${(item.isCadastreCertifie === true && item.cadastreNic) ? `
+              <div style="font-size: 10px; color: #34d399; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 6px; padding: 4px 6px; margin-bottom: 6px;">
+                <div style="font-weight: 700; display: flex; align-items: center; justify-content: space-between; gap: 4px;">
+                  <span>🏛️ NIC ${escapeHtmlUi(item.cadastreNic)}</span>
+                  <span style="color: #94a3b8; font-weight: 600;">${item.cadastreLot ? 'Lot ' + escapeHtmlUi(item.cadastreLot) : ''}</span>
                 </div>
-                <div style="font-size: 9.5px; color: #94a3b8; display: flex; justify-content: space-between; margin-top: 1px;">
-                  <span>${(item.cadastreLot || item.cadastre_lot) ? 'Lot ' + (item.cadastreLot || item.cadastre_lot) : ((item.cadastreSection || item.cadastre_section) ? 'Sect. ' + (item.cadastreSection || item.cadastre_section) : '')}</span>
-                  <span>${(item.cadastreSurfaceM2 || item.cadastre_contenance_m2) ? (item.cadastreSurfaceM2 || item.cadastre_contenance_m2).toLocaleString('fr-FR') + ' m² officiels' : ''}</span>
+                <div style="font-size: 9.5px; color: #cbd5e1; display: flex; justify-content: space-between; margin-top: 1px; gap: 6px;">
+                  <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtmlUi(item.cadastreCommune || item.commune)} • ${escapeHtmlUi(item.cadastreSection || '')}</span>
+                  <span style="white-space: nowrap;">${item.cadastreSurfaceM2 ? Math.round(item.cadastreSurfaceM2).toLocaleString('fr-FR') + ' m²' : ''}</span>
                 </div>
               </div>
-            ` : (item.precisionScore <= 50 ? `
-              <div style="font-size: 9.5px; color: #94a3b8; background: rgba(15, 23, 42, 0.6); border: 1px dashed rgba(148, 163, 184, 0.25); border-radius: 6px; padding: 3px 6px; margin-bottom: 6px; display: flex; align-items: center; gap: 4px;">
-                <span>📍 Repère indicatif de secteur (~500m)</span>
+            ` : `
+              <div style="font-size: 9.5px; color: ${(item.precisionScore || 40) >= 60 ? '#7dd3fc' : '#94a3b8'}; background: rgba(15, 23, 42, 0.7); border: 1px ${(item.precisionScore || 40) >= 60 ? 'solid rgba(56, 189, 248, 0.3)' : 'dashed rgba(148, 163, 184, 0.25)'}; border-radius: 6px; padding: 4px 6px; margin-bottom: 6px;">
+                <div style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">📐 ${escapeHtmlUi(item.cadastreCommune || item.commune)} • ${escapeHtmlUi(item.cadastreSection || item.quartier)}</div>
+                ${item.cadastreLotissement ? `<div style="font-size: 9px; color: #a5b4fc; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">🏘️ ${escapeHtmlUi(item.cadastreLotissement)}</div>` : ''}
+                ${item.isTerreCoutumiere ? `<div style="font-size: 9px; color: #fbbf24; margin-top: 1px;">⚠️ Secteur Terre Coutumière</div>` : ''}
               </div>
-            ` : '')}
-            ${(item.precisionScore > 50 && (item.refilNom || item.refil_residence)) ? `
+            `}
+            ${(item.isCadastreCertifie === true && item.refilNom) ? `
               <div style="font-size: 10px; color: #c084fc; background: rgba(139, 92, 246, 0.12); border: 1px solid rgba(139, 92, 246, 0.3); border-radius: 6px; padding: 4px 6px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
-                <span style="font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">🏢 ${item.refilNom || item.refil_residence}</span>
-                <span style="font-size: 9.5px; color: #cbd5e1; margin-left: 4px;">${item.refilLivraison || item.refil_annee_construction || ''}</span>
+                <span style="font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">🏢 ${escapeHtmlUi(item.refilNom)}</span>
+                <span style="font-size: 9px; color: #cbd5e1; margin-left: 4px;">${escapeHtmlUi(item.refilType || '')}</span>
               </div>
             ` : ''}
-            ${(item.precisionScore > 50 && (item.surfaceEcartLabel || (item.surface_discrepancy && item.surface_discrepancy.status !== 'NOT_APPLICABLE'))) ? `
-              <div style="font-size: 9.5px; padding: 2px 6px; border-radius: 4px; margin-bottom: 6px; ${item.surfaceEcartStatus === 'CONFORME' ? 'background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3);' : (item.surfaceEcartStatus === 'COPROPRIETE' ? 'background: rgba(148, 163, 184, 0.12); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.3);' : (item.surfaceEcartStatus === 'ECART_MINEUR' ? 'background: rgba(14, 165, 233, 0.15); color: #38bdf8; border: 1px solid rgba(14, 165, 233, 0.35);' : 'background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.45);'))}">
-                ${item.surfaceEcartLabel || (item.surface_discrepancy && item.surface_discrepancy.label)}
+            ${(item.isCadastreCertifie === true && item.surfaceEcartLabel) ? `
+              <div style="font-size: 9.5px; padding: 2px 6px; border-radius: 4px; margin-bottom: 6px; ${item.surfaceEcartStatus === 'CONFORME' ? 'background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3);' : ((item.surfaceEcartStatus === 'COPROPRIETE' || item.surfaceEcartStatus === 'ASSIETTE_FONCIERE') ? 'background: rgba(148, 163, 184, 0.12); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.3);' : (item.surfaceEcartStatus === 'ECART_MINEUR' ? 'background: rgba(14, 165, 233, 0.15); color: #38bdf8; border: 1px solid rgba(14, 165, 233, 0.35);' : 'background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.45);'))}">
+                ${escapeHtmlUi(item.surfaceEcartLabel)}
               </div>
             ` : ''}
             <div style="font-size: 10px; color: #64748b; margin-bottom: 8px; display: flex; justify-content: space-between;">
-              <span>🏢 ${item.agencyName || item.source || 'Agence NC'}</span>
-              <span>Source : ${item.source || 'Immo NC'}</span>
+              <span>🏢 ${escapeHtmlUi(item.agencyName || item.source || 'Agence NC')}</span>
+              <span>Source : ${escapeHtmlUi(item.source || 'Immo NC')}</span>
             </div>
             <div style="display: flex; gap: 6px;">
-              ${item.precisionScore > 50 ? `
-                <button onclick="event.stopPropagation(); showCadastreParcelPolygon(${item.lat}, ${item.lon}, true);" style="flex: 1; padding: 6px 8px; background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 6px; font-size: 11px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px;" title="Tracer le contour officiel de la parcelle cadastrale">
+              ${item.isCadastreCertifie === true ? `
+                <button onclick="event.stopPropagation(); showCadastreParcelPolygon(${item.lat}, ${item.lon}, true);" style="flex: 1; padding: 6px 8px; background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 6px; font-size: 11px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px;" title="Tracer le contour officiel de la parcelle cadastrale certifiée">
                   <span>🏛️ Détourer Lot</span>
                 </button>
               ` : ''}
-              <button onclick="openDetailModal('${item.id}')" style="${item.precisionScore <= 50 ? 'width: 100%' : 'flex: 1'}; padding: 6px 8px; background: #0284c7; color: white; border: none; border-radius: 6px; font-size: 11px; font-weight: 600; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px; transition: background 0.2s;" onmouseover="this.style.background='#0369a1'" onmouseout="this.style.background='#0284c7'">
+              <button onclick="openDetailModal('${escapeHtmlUi(item.id)}')" style="${item.isCadastreCertifie !== true ? 'width: 100%' : 'flex: 1'}; padding: 6px 8px; background: #0284c7; color: white; border: none; border-radius: 6px; font-size: 11px; font-weight: 600; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px; transition: background 0.2s;" onmouseover="this.style.background='#0369a1'" onmouseout="this.style.background='#0284c7'">
                 <span>👁️ Fiche & Photos</span>
               </button>
             </div>
@@ -7023,7 +7100,19 @@
           label: '🎯 Précision Géo & Cadastre',
           render: x => {
             const best = (x.precisionScore || 40) === maxPrec && maxPrec >= 70;
-            return `<span class="${best ? 'text-emerald-400 font-bold' : 'text-slate-300'}">${escapeHtmlUi(x.precisionBadge || '40% Secteur')}</span>${x.cadastreNic && x.precisionScore > 50 ? `<div class="text-[10px] font-mono text-sky-400 mt-0.5">NIC ${escapeHtmlUi(x.cadastreNic)}</div>` : ''}`;
+            const nicLine = x.isCadastreCertifie && x.cadastreNic
+              ? `<div class="text-[10px] font-mono text-emerald-400 mt-0.5">🏛️ NIC ${escapeHtmlUi(x.cadastreNic)}${x.cadastreLot ? ' • Lot ' + escapeHtmlUi(x.cadastreLot) : ''}${x.cadastreSurfaceM2 ? ' (' + Math.round(x.cadastreSurfaceM2).toLocaleString('fr-FR') + ' m²)' : ''}</div>`
+              : '';
+            const secLine = (x.cadastreCommune || x.cadastreSection)
+              ? `<div class="text-[10px] text-sky-300 mt-0.5">📐 ${escapeHtmlUi(x.cadastreCommune || x.commune)} • ${escapeHtmlUi(x.cadastreSection || x.quartier)}</div>`
+              : '';
+            const lotLine = x.cadastreLotissement
+              ? `<div class="text-[10px] text-indigo-300 mt-0.5">🏘️ ${escapeHtmlUi(x.cadastreLotissement)}</div>`
+              : '';
+            const refilLine = x.refilNom
+              ? `<div class="text-[10px] text-purple-300 mt-0.5">🏢 ${escapeHtmlUi(x.refilNom)}</div>`
+              : '';
+            return `<span class="${best ? 'text-emerald-400 font-bold' : 'text-slate-300'}">${escapeHtmlUi(x.precisionBadge || '40% Secteur')}</span>${nicLine}${secLine}${lotLine}${refilLine}`;
           }
         },
         {
@@ -7387,6 +7476,51 @@
             <div class="text-[10px] text-slate-400">${canary ? ('Prix exact : ' + canary.priceExactMatchPct + '%') : 'Non exécuté'}</div>
           </div>
         </div>
+
+        ${rep.cadastreCoverage ? `
+          <div class="p-4 rounded-xl bg-emerald-950/20 border border-emerald-500/30 space-y-2.5">
+            <div class="flex items-center justify-between flex-wrap gap-2">
+              <div class="font-bold text-emerald-300 text-xs flex items-center gap-2">
+                <span>🏛️ Couverture Cadastrale, REFIL &amp; Fusion Foncière (DITTT / BAN 988xx)</span>
+              </div>
+              <span class="text-[10.5px] font-semibold text-sky-300 bg-sky-950/60 border border-sky-500/30 px-2.5 py-0.5 rounded-full">
+                ${rep.cadastreCoverage.totalPreciseGeoCount} biens géolocalisés ≥ 60% (${rep.cadastreCoverage.totalPreciseGeoPct}%)
+              </span>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-center">
+              <div class="p-2.5 rounded-lg bg-slate-950/70 border border-emerald-800/40">
+                <div class="text-[10px] text-slate-400">Parcelles Certifiées NIC</div>
+                <div class="text-lg font-black text-emerald-400">${rep.cadastreCoverage.certifiedNicCount}</div>
+                <div class="text-[10px] text-emerald-300/80">${rep.cadastreCoverage.certifiedNicPct}% du flux</div>
+              </div>
+              <div class="p-2.5 rounded-lg bg-slate-950/70 border border-sky-800/40">
+                <div class="text-[10px] text-slate-400">Contexte Rue / Portail / Lotiss.</div>
+                <div class="text-lg font-black text-sky-400">${rep.cadastreCoverage.preciseContextCount}</div>
+                <div class="text-[10px] text-sky-300/80">${rep.cadastreCoverage.preciseContextPct}% vérifiés</div>
+              </div>
+              <div class="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
+                <div class="text-[10px] text-slate-400">Sections Cadastrales Vérifiées</div>
+                <div class="text-lg font-black text-white">${rep.cadastreCoverage.verifiedSectionCount}</div>
+                <div class="text-[10px] text-slate-400">${rep.cadastreCoverage.verifiedSectionPct}% couverts</div>
+              </div>
+              <div class="p-2.5 rounded-lg bg-slate-950/70 border border-indigo-800/40">
+                <div class="text-[10px] text-slate-400">Immeubles REFIL</div>
+                <div class="text-lg font-black text-indigo-400">${rep.cadastreCoverage.refilCount}</div>
+                <div class="text-[10px] text-indigo-300/80">${rep.cadastreCoverage.officialAddressCount} adresses off.</div>
+              </div>
+              <div class="p-2.5 rounded-lg bg-slate-950/70 border border-purple-800/40">
+                <div class="text-[10px] text-slate-400">Lotissements Nommés</div>
+                <div class="text-lg font-black text-purple-300">${rep.cadastreCoverage.lotissementCount}</div>
+                <div class="text-[10px] text-slate-400">stats parcellaires</div>
+              </div>
+              <div class="p-2.5 rounded-lg bg-slate-950/70 border border-amber-800/40">
+                <div class="text-[10px] text-slate-400">Secteur Terre Coutumière</div>
+                <div class="text-lg font-black text-amber-300">${rep.cadastreCoverage.terreCoutumiereCount}</div>
+                <div class="text-[10px] text-amber-200/80">alertes foncières</div>
+              </div>
+            </div>
+          </div>
+        ` : ''}
 
         <div class="rounded-xl border border-slate-800 overflow-hidden">
           <div class="px-4 py-2.5 bg-slate-950/80 font-bold text-slate-200 border-b border-slate-800">Matrice Santé &amp; Complétude par Portail</div>

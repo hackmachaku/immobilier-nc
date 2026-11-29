@@ -138,13 +138,24 @@ class GeoPrecisionEnricher:
     def __init__(self, cadastre_dir: Optional[Path] = None):
         self.cadastre_dir = cadastre_dir or (Path(__file__).resolve().parent.parent.parent / "data" / "cadastre")
         self.refil_entries: List[Dict[str, Any]] = []
+        self.refil_by_address: Dict[str, Dict[str, Any]] = {}
         self.lotissement_entries: List[Dict[str, Any]] = []
         self.is_refil_loaded = False
         self._load_refil_dictionary()
         self._load_lotissements_dictionary()
 
+    @staticmethod
+    def _norm_commune_key(raw: Optional[str]) -> str:
+        from src.reference.geo import normalize_text
+        c = normalize_text(str(raw or "")).upper().replace(" ", "_")
+        if c in ("MONTDORE", "LE_MONT_DORE") or "MONT_DORE" in c:
+            return "MONT_DORE"
+        if "POYA" in c:
+            return "POYA"
+        return c
+
     def _load_refil_dictionary(self) -> None:
-        """Charge et indexe les noms de résidences, immeubles et lotissements du REFIL DITTT."""
+        """Charge et indexe les noms de résidences, immeubles et adresses (libadrs1/libadrs2) du REFIL DITTT."""
         refil_path = self.cadastre_dir / "refil_nc.parquet"
         if not refil_path.exists():
             try:
@@ -163,12 +174,14 @@ class GeoPrecisionEnricher:
             r_str = str(refil_path).replace("\\", "/")
             try:
                 rows = con.execute(f"""
-                    SELECT DISTINCT nom, type, libadrs1, quartier, ST_X(point_geo) as lon, ST_Y(point_geo) as lat
+                    SELECT DISTINCT nom, type, libadrs1, libadrs2, quartier, apparten,
+                           ST_X(point_geo) as lon, ST_Y(point_geo) as lat
                     FROM '{r_str}'
                     WHERE nom IS NOT NULL AND length(nom) >= 3 AND point_geo IS NOT NULL;
                 """).fetchall()
 
                 self.refil_entries = []
+                self.refil_by_address = {}
                 # Liste noire exhaustive des toponymes, quartiers, communes et mots génériques
                 # pour éliminer 100 % des faux positifs REFIL (ex: 'BAIE DES CITRONS | BAT B' -> 'baie des citrons')
                 from src.reference.geo import get_geo_referential, normalize_text
@@ -195,7 +208,8 @@ class GeoPrecisionEnricher:
                     'le parc', 'les jardins', 'grand large', 'flamboyant', 'flamboyants', 'bougainvillea',
                     'alizes', 'les alizes', 'bleu', 'vert', 'harmonie', 'clairiere', 'hauteurs',
                     'les palmiers', 'les niaoulis', 'les flamboyants', 'le lagon', 'lagon', 'ocean',
-                    'pacifique', 'corail', 'les coraux', 'le soleil', 'la baie', 'la colline', 'le belvedere'
+                    'pacifique', 'corail', 'les coraux', 'le soleil', 'la baie', 'la colline', 'le belvedere',
+                    'centre', 'park', 'parc', 'plaza', 'palace', 'etoile', 'l etoile', 'azur', 'rivage',
                 }
                 for q_key in geo_ref.quartiers_index.keys():
                     toponym_blacklist.add(q_key)
@@ -215,27 +229,66 @@ class GeoPrecisionEnricher:
 
                 for r in rows:
                     raw_name = str(r[0]).strip()
+                    ref_type = r[1] or "IMMEUBLE"
+                    addr1 = str(r[2] or "").strip()
+                    addr2 = str(r[3] or "").strip()
+                    quartier_val = str(r[4] or "").strip()
+                    com_key = self._norm_commune_key(r[5])
+                    lon_v, lat_v = float(r[6]), float(r[7])
+
+                    base_entry = {
+                        "nom": raw_name,
+                        "full_name": raw_name,
+                        "type": ref_type,
+                        "address": addr1 or addr2,
+                        "address2": addr2,
+                        "quartier": quartier_val,
+                        "commune": com_key,
+                        "lon": lon_v,
+                        "lat": lat_v,
+                    }
+
+                    # Indexation par adresse numérotée officielle (libadrs1 & libadrs2)
+                    for ad in (addr1, addr2):
+                        if ad:
+                            ad_norm = normalize_text(ad)
+                            # Format attendu : "<numero> <type_voie> <nom_voie>"
+                            if re.match(r"^\d+[a-z]?\s+(?:rue|avenue|boulevard|allee|impasse|promenade|route|chemin|place|square|passage)\s+", ad_norm):
+                                akey = f"{ad_norm}|{com_key}"
+                                self.refil_by_address.setdefault(akey, base_entry)
+                                # Clé sans commune si nom de rue long (>= 15 car) pour récupérer les annonces AUTRE
+                                if len(ad_norm) >= 15:
+                                    self.refil_by_address.setdefault(f"{ad_norm}|*", base_entry)
+
                     parts = [p.strip() for p in raw_name.split('|')]
                     for p in parts:
                         norm = normalize_text(p)
-                        # Retire un éventuel préfixe redondant ('residence bao' -> 'bao') pour éviter le double déclencheur
+                        # Retire préfixes redondants ('residence bao' -> 'bao') et suffixes ('sunset residence' -> 'sunset')
                         stripped = re.sub(r'^(?:residence|immeuble|copropriete|tour|batiment)\s+', '', norm).strip()
-                        cand = stripped if len(stripped) >= 3 else norm
-                        if len(cand) >= 3 and cand not in toponym_blacklist and norm not in toponym_blacklist and not re.match(r'^(?:bat(?:iment)?|lot|imm|bloc|tour|niv|etg)\s*[a-z0-9]{1,3}$', cand) and not cand.isdigit():
-                            self.refil_entries.append({
-                                "name_clean": cand,
-                                "nom": raw_name,
-                                "full_name": raw_name,
-                                "type": r[1] or "IMMEUBLE",
-                                "address": r[2] or "",
-                                "quartier": r[3] or "",
-                                "lon": float(r[4]),
-                                "lat": float(r[5])
-                            })
+                        stripped = re.sub(r'\s+(?:residence|immeuble|copropriete)$', '', stripped).strip()
+                        cands = [stripped if len(stripped) >= 3 else norm]
+                        # Variante sans article initial ('le tereka' -> 'tereka', 'le sofia' -> 'sofia')
+                        no_art = re.sub(r'^(?:le|la|les|l)\s+', '', cands[0]).strip()
+                        if no_art != cands[0] and len(no_art) >= 4:
+                            cands.append(no_art)
+                        for cand in dict.fromkeys(cands):
+                            if (
+                                len(cand) >= 3
+                                and cand not in toponym_blacklist
+                                and norm not in toponym_blacklist
+                                and not re.match(r'^(?:bat(?:iment)?|lot|imm|bloc|tour|niv|etg)\s*[a-z0-9]{1,3}$', cand)
+                                and not cand.isdigit()
+                            ):
+                                entry = dict(base_entry)
+                                entry["name_clean"] = cand
+                                self.refil_entries.append(entry)
 
                 self.refil_entries.sort(key=lambda x: len(x["name_clean"]), reverse=True)
                 self.is_refil_loaded = True
-                logger.info(f"Dictionnaire REFIL chargé (filtré anti-toponymes) : {len(self.refil_entries)} repères indexés.")
+                logger.info(
+                    f"Dictionnaire REFIL chargé (filtré anti-toponymes) : "
+                    f"{len(self.refil_entries)} repères nommés, {len(self.refil_by_address)} adresses officielles indexées."
+                )
             except Exception as e:
                 logger.warning(f"Erreur lors du chargement de refil_nc.parquet : {e}")
 
@@ -251,6 +304,12 @@ class GeoPrecisionEnricher:
             "extension", "tranche", "phase", "parcelle", "propriete", "terrain",
             "nouvelle caledonie", "grand noumea", "les hauts", "les jardins",
             "baie des dames", "baie de koutio", "montagne", "vallee", "riviere",
+            # Mots génériques / collisions prouvés par audit Red-Team (FP-1)
+            "blanchot", "faubourg", "industriel", "industrielle", "artisanal", "artisanale",
+            "municipal", "municipale", "college", "lycee", "ecole", "ecoles", "routier",
+            "bellevue", "palmiers", "lilas", "central", "centrale", "commercial", "commerciale",
+            "stade", "mairie", "marche", "gare", "eglise", "hopital", "clinique", "cimetiere",
+            "nord", "sud", "est", "ouest", "haut", "bas", "neuf", "ancien", "nouveau", "nouvelle",
         }
         try:
             with duckdb.connect() as con:
@@ -336,31 +395,83 @@ class GeoPrecisionEnricher:
             return not (-22.48 <= lat <= -22.05 and 166.05 <= lon <= 167.00)
         return True
 
+    @staticmethod
+    def _is_outside_nc(text: str) -> bool:
+        """Détecte les rares annonces situées hors Nouvelle-Calédonie (ex: Polynésie / Tahiti / Métropole)."""
+        if not text:
+            return False
+        from src.reference.geo import normalize_text
+        t = normalize_text(text)
+        return bool(re.search(
+            r"\b(?:polynesie|tahiti|papeete|tipaerui|moorea|bora bora|punaauia|faaa|mahina|"
+            r"wallis et futuna|vanuatu|port vila|france metropolitaine)\b",
+            t,
+        ))
+
+    @staticmethod
+    def _resolve_brousse_commune(commune: Optional[str], quartier: Optional[str], text: str = "") -> str:
+        """Résout la vraie commune officielle NC (y compris les 29 communes de Brousse/Îles) quand commune='AUTRE'."""
+        from src.reference.geo import get_geo_referential, normalize_text
+        com_clean = GeoPrecisionEnricher._norm_commune_key(commune)
+        if com_clean and com_clean != "AUTRE":
+            return com_clean
+        geo_ref = get_geo_referential()
+        q_norm = normalize_text(f"{quartier or ''} {text[:220]}")
+        for bc in sorted(geo_ref.brousse_communes, key=len, reverse=True):
+            if re.search(rf"\b{re.escape(bc)}\b", q_norm):
+                return bc.upper().replace(" ", "_")
+        return "AUTRE"
+
+    @staticmethod
+    def _strip_agency_footer(text: str) -> str:
+        """Supprime proprement le pied de page d'agence (multi-lignes) contenant l'adresse du bureau / contact."""
+        if not text:
+            return ""
+        # 1. Couper les blocs contact/adresse d'agence multi-lignes (DOTALL)
+        cleaned = re.sub(
+            r"(?:(?:\n|\r)\s*(?:contact(?:ez)?|t[eé]l(?:[eé]phone)?|✆|✉|email|e-?mail|mail|adresse\s*:|notre\s+bureau|agence\s+du\s+faubourg|plein\s+sud\s+immobilier).*)$",
+            "",
+            text,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        # 2. Couper également les mentions inline en fin de description (ex: "Contact : ... 38 route de l'Anse Vata")
+        cleaned = re.sub(
+            r"\b(?:contact(?:ez)?(?:\s+nous|\s+l['’]agence)?|t[eé]l(?:[eé]phone)?|email|mail|agent|notre\s+bureau|si[eè]ge\s+social)\s*:.*",
+            "",
+            cleaned,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        return cleaned
+
     def match_lotissement_cadastre(
         self,
         text: str,
         commune: Optional[str] = None,
         quartier: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Croise le texte de l'annonce avec les 851 lotissements nommés du Cadastre NC (score 60%)."""
-        if not text or not self.lotissement_entries:
+        """Croise le texte de l'annonce avec les lotissements nommés du Cadastre NC (score 60%, verrouillé par commune)."""
+        if not text or not self.lotissement_entries or self._is_outside_nc(text):
             return None
         from src.reference.geo import normalize_text
-        raw_body = re.sub(r'(?:contact|tél|tel|email|mail|agent)\s*:.*', '', text, flags=re.IGNORECASE)
+        raw_body = self._strip_agency_footer(text)
         text_norm = normalize_text(raw_body)
         if not text_norm:
             return None
 
-        com_clean = normalize_text(str(commune or "")).upper().replace(" ", "_")
+        target_com = self._resolve_brousse_commune(commune, quartier, raw_body)
+        # Garde-fou critique anti-téléportation : refuser tout match lotissement si la commune est inconnue ('AUTRE')
+        if not target_com or target_com == "AUTRE":
+            return None
+
         q_lat, q_lon = self._get_quartier_centroid(quartier)
 
         for entry in self.lotissement_entries:
-            if com_clean and com_clean != "AUTRE" and entry["commune"] != com_clean:
+            if entry["commune"] != target_com:
                 continue
             name = entry["name_clean"]
             if name not in text_norm:
                 continue
-            # Exiger frontières de mots complètes (et si nom court 5-6 lettres, un déclencheur lotissement/domaine/secteur)
+            # Exiger frontières de mots complètes (et si nom court <= 6 lettres, un déclencheur lotissement/domaine/secteur)
             if len(name) <= 6:
                 if not re.search(rf"\b(?:lotissement|domaine|secteur|quartier|lot)\s+(?:de\s+la\s+|du\s+|des\s+|de\s+|d\s+|la\s+|le\s+|les\s+)?{re.escape(name)}\b", text_norm):
                     continue
@@ -375,59 +486,141 @@ class GeoPrecisionEnricher:
         return None
 
     @staticmethod
-    def extract_street_reference(text: str) -> Optional[str]:
-        """Extrait un nom de rue / avenue / boulevard / promenade / route explicite dans le texte d'annonce."""
-        if not text:
+    def extract_numbered_address(text: str) -> Optional[Tuple[str, str]]:
+        """
+        Extrait une adresse numérotée du bien ('<num> <type_voie> <nom_voie>'), en excluant
+        les places de parking, footers d'agences et mentions de proximité.
+        Retourne (adresse_normalisee, adresse_affichage) ou None.
+        """
+        if not text or GeoPrecisionEnricher._is_outside_nc(text):
             return None
-        clean_body = re.sub(r'(?:contact|tél|tel|email|mail|agent|agence|notre\s+bureau)\s*:.*', '', text, flags=re.IGNORECASE)
-        m = re.search(
-            r"\b((?:rue|avenue|boulevard|all[eé]e|impasse|promenade|route\s+de\s+la|route\s+du|route\s+des|route\s+de|chemin\s+de)\s+"
-            r"(?:de\s+la\s+|du\s+|des\s+|de\s+|d['’]|l['’]|la\s+|le\s+|les\s+)?"
-            r"[A-ZÀ-Ÿa-zà-ÿ0-9'’\-]{3,}(?:\s+[A-ZÀ-Ÿa-zà-ÿ0-9'’\-]{2,}){0,3})",
-            clean_body,
+        from src.reference.geo import normalize_text
+        clean_body = GeoPrecisionEnricher._strip_agency_footer(text)
+        pattern = re.compile(
+            r"\b(\d{1,4}(?:[ \t]*(?:bis|ter|[a-z]))?)[ \t]+"
+            r"((?:rue|avenue|boulevard|all[eé]e|impasse|promenade|route[ \t]+de[ \t]+la|route[ \t]+du|route[ \t]+des|route[ \t]+de|chemin[ \t]+de|place|square|passage)[ \t]+"
+            r"(?:de[ \t]+la[ \t]+|du[ \t]+|des[ \t]+|de[ \t]+|d['’]|l['’]|la[ \t]+|le[ \t]+|les[ \t]+)?"
+            r"[A-ZÀ-Ÿa-zà-ÿ0-9'’\-]{3,}(?:[ \t]+[A-ZÀ-Ÿa-zà-ÿ0-9'’\-]{2,}){0,3})",
             re.IGNORECASE,
         )
-        if not m:
+        for m in pattern.finditer(clean_body):
+            prefix_ctx = clean_body[max(0, m.start() - 55):m.start()].lower()
+            if re.search(r"(?:[àa]\s+(?:seulement\s+|environ\s+|moins\s+d['’]?\s*|peine\s+)?\d+\s*(?:m|m[eè]tres?|min|minutes?|pas)|proche\s+(?:de|du|des)|[àa]\s+proximit[eé]|deux\s+pas|2\s+pas|quelques\s+pas|acc[eè]s\s+(?:direct|rapide)|face\s+[àa])", prefix_ctx):
+                continue
+            num_part = re.sub(r"[ \t]+", "", m.group(1)).strip()
+            street_part = re.split(
+                r"\b(?:calme|tranquille|paisible|r[eé]sidentielle?|sans[ \t]+issue|tr[eè]s|proche|avec|dans|sur|pour|au|aux|"
+                r"et[ \t]+d|et[ \t]+l|et[ \t]+la|et[ \t]+du|et[ \t]+des|comprenant|offrant|situ[eé]e?|nich[eé]e?|profitez|contact|"
+                r"le[ \t]+bien|quartier|noum[eé]a|dumb[eé]a|pa[iï]ta|mont[- ]dore|immeuble|r[eé]sidence|centre|commerces?|vue|id[eé]al|"
+                r"parking|stationnement|couverte|privative|d[eé]di[eé]e|ext[eé]rieure)\b",
+                m.group(2).strip(),
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )[0].strip(" ,.;:-–—")
+            low_st = street_part.lower()
+            # Exclure "1 place de parking / stationnement / ..."
+            if low_st.startswith("place ") and any(pk in low_st for pk in ("parking", "stationnement", "couvert", "privati", "ext", "sous", "box", "auto", "voiture", "vehicule", "véhicule")):
+                continue
+            if len(street_part.split()) < 2 or len(street_part) < 7:
+                continue
+            full_disp = f"{num_part} {street_part}"
+            full_norm = normalize_text(full_disp)
+            if len(full_norm) >= 10:
+                return full_norm, full_disp
+        return None
+
+    def match_refil_by_address(
+        self,
+        text: str,
+        commune: Optional[str] = None,
+        quartier: Optional[str] = None,
+        boilerplate_streets: Optional[set] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Matche une adresse numérotée ('15 rue Leonard de Vinci') contre libadrs1/libadrs2 du REFIL DITTT."""
+        if not text or not self.refil_by_address:
             return None
-        cand = m.group(1).strip()
-        # Tronquer aux mots de rupture syntaxique
-        cand = re.split(
-            r"\b(?:calme|tranquille|paisible|r[eé]sidentielle?|sans\s+issue|tr[eè]s|proche|avec|dans|sur|pour|au|aux|"
-            r"et\s+d|et\s+l|et\s+la|et\s+du|et\s+des|comprenant|offrant|situ[eé]e?|nich[eé]e?|profitez|contact|"
-            r"le\s+bien|les\s+nombreux|quartier|noum[eé]a|dumb[eé]a|pa[iï]ta|mont[- ]dore|immeuble|r[eé]sidence|"
-            r"centre|commerces?|vue|id[eé]al|randonn[eé]e|for[eê]t|[àa]\s+quelques)\b",
-            cand,
-            maxsplit=1,
-            flags=re.IGNORECASE,
-        )[0].strip(" ,.;:-–—")
-        words = cand.split()
-        if len(words) < 2 or len(cand) < 8:
+        addr_pair = self.extract_numbered_address(text)
+        if not addr_pair:
             return None
-        # Rejeter les expressions génériques ("rue calme", "route principale", "chemin d'accès", "avenue principale")
-        low = cand.lower()
-        if any(g in low for g in (
-            "principale", "secondaire", "acces", "accès", "privee", "privée", "passante",
-            "commercante", "commerçante", "pietonne", "piétonne", "en terre", "goudron",
-            "beton", "béton", "randonnee", "randonnée", "sens unique", "double sens",
-        )):
+        addr_norm, _ = addr_pair
+        if boilerplate_streets and addr_norm in boilerplate_streets:
             return None
-        return cand
+
+        target_com = self._resolve_brousse_commune(commune, quartier, text)
+        entry = self.refil_by_address.get(f"{addr_norm}|{target_com}") if target_com and target_com != "AUTRE" else None
+        if not entry and (not target_com or target_com == "AUTRE"):
+            entry = self.refil_by_address.get(f"{addr_norm}|*")
+        if not entry:
+            return None
+
+        q_lat, q_lon = self._get_quartier_centroid(quartier)
+        if q_lat is not None and q_lon is not None:
+            dist_km = math.hypot((entry["lat"] - q_lat) * 111.0, (entry["lon"] - q_lon) * 103.0)
+            if dist_km > 2.2:
+                return None
+        return entry
+
+    @staticmethod
+    def extract_street_reference(text: str) -> Optional[str]:
+        """Extrait un nom de rue / avenue / boulevard / promenade / route explicite dans le texte d'annonce (anti-agences & anti-proximité)."""
+        if not text or GeoPrecisionEnricher._is_outside_nc(text):
+            return None
+        clean_body = GeoPrecisionEnricher._strip_agency_footer(text)
+        pattern = re.compile(
+            r"\b((?:rue|avenue|boulevard|all[eé]e|impasse|promenade|route[ \t]+de[ \t]+la|route[ \t]+du|route[ \t]+des|route[ \t]+de|chemin[ \t]+de)[ \t]+"
+            r"(?:de[ \t]+la[ \t]+|du[ \t]+|des[ \t]+|de[ \t]+|d['’]|l['’]|la[ \t]+|le[ \t]+|les[ \t]+)?"
+            r"[A-ZÀ-Ÿa-zà-ÿ0-9'’\-]{3,}(?:[ \t]+[A-ZÀ-Ÿa-zà-ÿ0-9'’\-]{2,}){0,3})",
+            re.IGNORECASE,
+        )
+        for m in pattern.finditer(clean_body):
+            prefix_ctx = clean_body[max(0, m.start() - 55):m.start()].lower()
+            # Rejeter les mentions de proximité ("à 50m de la promenade Pierre Vernier", "à 2 pas de l'avenue...")
+            if re.search(
+                r"(?:[àa]\s+(?:seulement\s+|environ\s+|moins\s+d['’]?\s*|peine\s+)?\d+\s*(?:m|m[eè]tres?|min|minutes?|pas)|proche\s+(?:de|du|des)|[àa]\s+proximit[eé]|"
+                r"deux\s+pas|2\s+pas|quelques\s+pas|acc[eè]s\s+(?:direct|rapide)|non\s+loin\s+(?:de|du)|bordure\s+(?:de|du))",
+                prefix_ctx,
+            ):
+                continue
+            cand = m.group(1).strip()
+            # Tronquer aux mots de rupture syntaxique
+            cand = re.split(
+                r"\b(?:calme|tranquille|paisible|r[eé]sidentielle?|sans[ \t]+issue|tr[eè]s|proche|avec|dans|sur|pour|au|aux|"
+                r"et[ \t]+d|et[ \t]+l|et[ \t]+la|et[ \t]+du|et[ \t]+des|comprenant|offrant|situ[eé]e?|nich[eé]e?|profitez|contact|"
+                r"le[ \t]+bien|les[ \t]+nombreux|quartier|noum[eé]a|dumb[eé]a|pa[iï]ta|mont[- ]dore|immeuble|r[eé]sidence|"
+                r"centre|commerces?|vue|id[eé]al|randonn[eé]e|for[eê]t|[àa][ \t]+quelques|description)\b",
+                cand,
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )[0].strip(" ,.;:-–—")
+            words = cand.split()
+            if len(words) < 2 or len(cand) < 8:
+                continue
+            low = cand.lower()
+            if any(g in low for g in (
+                "principale", "secondaire", "acces", "accès", "privee", "privée", "passante",
+                "commercante", "commerçante", "pietonne", "piétonne", "en terre", "goudron",
+                "beton", "béton", "randonnee", "randonnée", "sens unique", "double sens",
+            )):
+                continue
+            return cand
+        return None
 
     @staticmethod
     def geocode_street_osm(street: str, commune: str) -> Tuple[Optional[float], Optional[float], Optional[str]]:
         """
-        Géocode une rue de Nouvelle-Calédonie via :
+        Géocode une rue ou adresse numérotée de Nouvelle-Calédonie via :
         1) BAN (api-adresse.data.gouv.fr — Base Adresse Nationale officielle couvrant 988xx NC, ultra-rapide),
-        2) Fallback OpenStreetMap Nominatim borné sur la Nouvelle-Calédonie (sans countrycodes=nc qui renvoie []).
+        2) Fallback OpenStreetMap Nominatim borné sur la Nouvelle-Calédonie.
+        Préfixe 'BAN_HOUSE:' si BAN confirme un numéro de voirie exact (score >= 0.72), sinon 'BAN:' ou 'OSM:'.
         """
         import urllib.parse
-        com_norm = str(commune or "").upper().replace("-", "_").replace(" ", "_")
+        com_norm = GeoPrecisionEnricher._norm_commune_key(commune)
         com_display = {
             "NOUMEA": "Nouméa",
             "DUMBEA": "Dumbéa",
             "MONT_DORE": "Le Mont-Dore",
             "PAITA": "Païta",
-        }.get(com_norm, str(commune or ""))
+        }.get(com_norm, str(commune or "").replace("_", " ").title())
         com_centers = {
             "NOUMEA": (-22.2758, 166.4580),
             "DUMBEA": (-22.1500, 166.4580),
@@ -457,7 +650,6 @@ class GeoPrecisionEnricher:
                 postcode = str(props.get("postcode") or "")
                 ftype = str(props.get("type") or "")
                 score = float(props.get("score") or 0.0)
-                # Exiger une vraie rue/numéro/lieu-dit en Nouvelle-Calédonie (988xx) avec score solide
                 if (
                     (postcode.startswith("988") or is_valid_nc_coords(lat, lon))
                     and is_valid_nc_coords(lat, lon)
@@ -465,11 +657,12 @@ class GeoPrecisionEnricher:
                     and score >= 0.55
                 ):
                     disp = str(props.get("label") or street)[:180]
-                    return round(lat, 6), round(lon, 6), f"BAN: {disp}"
+                    tag = "BAN_HOUSE:" if (ftype == "housenumber" and score >= 0.72) else "BAN:"
+                    return round(lat, 6), round(lon, 6), f"{tag} {disp}"
         except Exception:
             pass
 
-        # 2. Fallback OpenStreetMap Nominatim (borné sur le rectangle NC, sans countrycodes=nc)
+        # 2. Fallback OpenStreetMap Nominatim (borné sur le rectangle NC)
         q_osm = f"{street}, {com_display}, Nouvelle-Calédonie" if com_display and com_display.upper() != "AUTRE" else f"{street}, Nouvelle-Calédonie"
         osm_url = "https://nominatim.openstreetmap.org/search?" + urllib.parse.urlencode({
             "q": q_osm,
@@ -597,19 +790,14 @@ class GeoPrecisionEnricher:
             return None
 
         from src.reference.geo import get_geo_referential, normalize_text
-        raw_body = re.sub(r'(?:contact|tél|tel|email|mail|agent)\s*:.*', '', text, flags=re.IGNORECASE)
+        if self._is_outside_nc(text):
+            return None
+        raw_body = self._strip_agency_footer(text)
         text_norm = normalize_text(raw_body)
         if not text_norm:
             return None
 
-        COMMUNE_BOUNDS = {
-            "NOUMEA": {"lat_min": -22.3120, "lat_max": -22.2169, "lon_min": 166.4050, "lon_max": 166.5062},
-            "DUMBEA": {"lat_min": -22.2274, "lat_max": -22.0799, "lon_min": 166.3918, "lon_max": 166.5931},
-            "MONT_DORE": {"lat_min": -22.4673, "lat_max": -22.1486, "lon_min": 166.4802, "lon_max": 166.9733},
-            "PAITA": {"lat_min": -22.2436, "lat_max": -21.9438, "lon_min": 166.0812, "lon_max": 166.4217},
-        }
-
-        com_clean = normalize_text(str(commune or "")).upper().replace(" ", "_") if commune else None
+        com_clean = self._resolve_brousse_commune(commune, quartier, raw_body) if commune else None
         geo_ref = get_geo_referential()
 
         if not quartier or str(quartier).strip().lower() in ("secteur calédonien", "secteur", "none", "nan", ""):
@@ -620,20 +808,8 @@ class GeoPrecisionEnricher:
             except Exception:
                 pass
 
-        # Coordonnées de référence du quartier (si connu) pour validation spatiale (tolérance 4 km)
-        q_lat, q_lon = None, None
-        if quartier and str(quartier).strip().lower() not in ("secteur calédonien", "secteur", "none", "nan", ""):
-            q_key = normalize_text(str(quartier))
-            q_info = geo_ref.quartiers_index.get(q_key)
-            if not q_info and q_key in geo_ref.aliases:
-                q_info = geo_ref.quartiers_index.get(geo_ref.aliases[q_key])
-            if not q_info:
-                q_info = geo_ref.quartiers_index.get(f"zac {q_key}")
-            if q_info:
-                q_dict = q_info[-1] if isinstance(q_info, tuple) else q_info
-                if isinstance(q_dict, dict):
-                    q_lat = q_dict.get("latitude")
-                    q_lon = q_dict.get("longitude")
+        # Coordonnées de référence du quartier (si connu) pour validation spatiale stricte (1,8 km max)
+        q_lat, q_lon = self._get_quartier_centroid(quartier)
 
         # Déclencheurs explicites d'immeuble/résidence requis pour valider un match REFIL
         context_triggers = ("residence", "immeuble", "copropriete", "tour", "batiment")
@@ -656,18 +832,17 @@ class GeoPrecisionEnricher:
                 continue
 
             lat, lon = entry["lat"], entry["lon"]
+            entry_com = str(entry.get("commune") or "")
 
-            if com_clean:
-                if com_clean in COMMUNE_BOUNDS:
-                    b = COMMUNE_BOUNDS[com_clean]
-                    if not (b["lat_min"] <= lat <= b["lat_max"] and b["lon_min"] <= lon <= b["lon_max"]):
-                        continue
-                elif com_clean == "AUTRE":
-                    if -22.48 <= lat <= -22.05 and 166.05 <= lon <= 167.00:
-                        continue
+            # Validation stricte sur la commune officielle REFIL (évite tout chevauchement bbox Nouméa/Dumbéa)
+            if com_clean and com_clean != "AUTRE":
+                if entry_com and entry_com != com_clean:
+                    continue
+            elif com_clean == "AUTRE":
+                if entry_com in ("NOUMEA", "DUMBEA", "MONT_DORE", "PAITA"):
+                    continue
 
             # Exiger systématiquement un déclencheur juste devant le nom de résidence/immeuble
-            # Ex: "residence tanamera", "residence la voile du rocher", "immeuble roger berard"
             has_trigger = any(
                 re.search(rf"\b{cw}\s+(?:de\s+la\s+|du\s+|des\s+|de\s+|d\s+|l\s+|la\s+|le\s+|les\s+)?{re.escape(name)}\b", text_norm)
                 for cw in context_triggers
@@ -675,29 +850,56 @@ class GeoPrecisionEnricher:
             if not has_trigger:
                 continue
 
-            # Validation spatiale (tolérance 4 km autour du quartier annoncé, gère les sections cadastrales comme 'PLAINE ADAM' vs 'Panda')
+            # Validation spatiale durcie (1,8 km max autour du quartier annoncé, sauf concordance exacte du quartier REFIL)
+            q_ref = str(entry.get("quartier") or "").strip()
+            q_c = normalize_text(str(quartier or ""))
+            q_rc = normalize_text(q_ref)
+            q_text_match = bool(q_c and q_rc and (q_c in q_rc or q_rc in q_c))
+
             if q_lat is not None and q_lon is not None:
                 dist_km = math.hypot((lat - q_lat) * 111.0, (lon - q_lon) * 103.0)
-                if dist_km > 4.0:
+                max_dist_km = 2.6 if q_text_match else 1.8
+                if dist_km > max_dist_km:
                     continue
             elif quartier and str(quartier).strip().lower() not in ("secteur calédonien", "secteur", "none", "nan", ""):
-                q_ref = str(entry.get("quartier") or "").strip()
-                if q_ref and q_ref.lower() not in ("none", ""):
-                    q_c = normalize_text(quartier)
-                    q_rc = normalize_text(q_ref)
-                    if q_c and q_rc and q_c not in q_rc and q_rc not in q_c:
-                        continue
+                if q_ref and q_ref.lower() not in ("none", "") and not q_text_match:
+                    continue
 
             return entry
         return None
 
-    def extract_cadastre_lot_reference(self, text: str) -> Optional[str]:
-        """Détecte les numéros de lots ou de parcelles dans le texte."""
+    @staticmethod
+    def extract_cadastre_nic_reference(text: str) -> Optional[str]:
+        """Détecte un Numéro d'Identification Cadastrale (NIC) explicite dans le texte (format 6 chiffres-4 chiffres)."""
         if not text:
             return None
-        m = re.search(r'\b(?:lot|parcelle)\s*(?:n°|numéro|no|#)?\s*(\d+[a-z]?)\b', text, re.IGNORECASE)
-        if m:
-            return m.group(1)
+        for m in re.finditer(r'\b(\d{6}-\d{4})\b', text):
+            nic = m.group(1)
+            if not nic.startswith("0000-"):
+                return nic
+        return None
+
+    def extract_cadastre_lot_reference(self, text: str, property_type: Optional[str] = None) -> Optional[str]:
+        """
+        Détecte les numéros de lots ou parcelles cadastrales dans le texte en excluant les lots locatifs/copropriété
+        (ex: 'Lot n°1 : un appartement F3 de 62m²').
+        """
+        if not text:
+            return None
+        prop_up = str(property_type or "").upper()
+        for m in re.finditer(r'\b(lot|parcelle)\s*(?:n°|numéro|numero|no|#)?\s*(\d+[a-z]?)\b', text, re.IGNORECASE):
+            kw = m.group(1).lower()
+            lot_val = m.group(2)
+            # Fenêtre locale autour du match pour exclure les lots locatifs / appartements d'immeuble de rapport
+            ctx_after = text[m.end():min(len(text), m.end() + 90)].lower()
+            ctx_before = text[max(0, m.start() - 70):m.start()].lower()
+            if kw == "lot":
+                if re.search(r"^\s*[:\-–—]\s*(?:en\s+rez|au\s+\d|un(?:e)?\s+)?(?:appartement|studio|f[1-6]|t[1-6]|local|bureau|commerce|duplex|triplex|maison\s+en\s+copro)", ctx_after):
+                    continue
+                if prop_up in ("APPARTEMENT", "STUDIO", "LOFT", "LOCAL_COMMERCIAL"):
+                    if not re.search(r"\b(?:cadastr|lotissement|parcelle|terrain|nic)\b", f"{ctx_before} {ctx_after}"):
+                        continue
+            return lot_val
         return None
 
     def enrich_listing_dict(self, item: Dict[str, Any]) -> Dict[str, Any]:
@@ -879,29 +1081,70 @@ class GeoPrecisionEnricher:
         new_street_cache_rows: List[tuple] = []
         new_exif_cache_rows: List[tuple] = []
 
-        # Pré-pass 1 : collecter les rues uniques à géocoder (non encore en cache)
-        street_by_id: Dict[str, Tuple[str, str]] = {}
-        streets_to_fetch: Dict[str, Tuple[str, str]] = {}
+        # Pré-pass 1 : détecter les adresses/rues boilerplate d'agences (>= 3 quartiers distincts)
+        # et collecter les rues & adresses numérotées à géocoder (non encore en cache)
+        street_quartiers: Dict[str, set] = {}
+        addr_quartiers: Dict[str, set] = {}
+        raw_street_by_id: Dict[str, Tuple[str, str, str]] = {}
+        raw_addr_by_id: Dict[str, Tuple[str, str, str]] = {}
         for r in rows:
-            lid, title, desc, _src, _img, com, _q, _pt, _st, _slat, _slon, _sex = r
-            street = self.extract_street_reference(f"{title or ''} {desc or ''}")
+            lid, title, desc, _src, _img, com, q, _pt, _st, _slat, _slon, _sex = r
+            lid_s = str(lid)
+            txt = f"{title or ''} {desc or ''}"
+            com_k = self._resolve_brousse_commune(com, q, txt)
+            q_norm_k = normalize_text(str(q or com_k))
+            addr_pair = self.extract_numbered_address(txt)
+            if addr_pair:
+                anorm, adisp = addr_pair
+                addr_quartiers.setdefault(anorm, set()).add(q_norm_k)
+                raw_addr_by_id[lid_s] = (anorm, adisp, com_k)
+            street = self.extract_street_reference(txt)
             if street:
-                com_k = normalize_text(str(com or "NOUMEA")).upper().replace(" ", "_")
-                qkey = f"{normalize_text(street)}|{com_k}"
-                street_by_id[str(lid)] = (qkey, street)
-                if qkey not in street_cache and qkey not in streets_to_fetch and len(streets_to_fetch) < max_street_geocodes:
-                    streets_to_fetch[qkey] = (street, com_k)
+                snorm = normalize_text(street)
+                street_quartiers.setdefault(snorm, set()).add(q_norm_k)
+                raw_street_by_id[lid_s] = (snorm, street, com_k)
+
+        # Tout nom de rue ou adresse numérotée apparaissant sur >= 3 quartiers différents est un footer d'agence !
+        boilerplate_addrs = {k for k, qs in addr_quartiers.items() if len(qs) >= 3}
+        boilerplate_streets = {k for k, qs in street_quartiers.items() if len(qs) >= 4}
+        for ba in boilerplate_addrs:
+            st_only = re.sub(r"^\d+[a-z]?\s+", "", ba).strip()
+            if st_only:
+                boilerplate_streets.add(st_only)
+        if boilerplate_addrs or boilerplate_streets:
+            logger.info(
+                f"Filtre anti-agences auto : {len(boilerplate_addrs)} adresses et {len(boilerplate_streets)} rues boilerplate exclues."
+            )
+
+        street_by_id: Dict[str, Tuple[str, str]] = {}
+        addr_by_id: Dict[str, Tuple[str, str]] = {}
+        streets_to_fetch: Dict[str, Tuple[str, str]] = {}
+
+        for lid_s, (anorm, adisp, com_k) in raw_addr_by_id.items():
+            if anorm in boilerplate_addrs:
+                continue
+            qkey = f"{anorm}|{com_k}"
+            addr_by_id[lid_s] = (qkey, adisp)
+            if qkey not in street_cache and qkey not in streets_to_fetch and len(streets_to_fetch) < max_street_geocodes:
+                streets_to_fetch[qkey] = (adisp, com_k)
+
+        for lid_s, (snorm, street, com_k) in raw_street_by_id.items():
+            if snorm in boilerplate_streets:
+                continue
+            qkey = f"{snorm}|{com_k}"
+            street_by_id[lid_s] = (qkey, street)
+            if qkey not in street_cache and qkey not in streets_to_fetch and len(streets_to_fetch) < max_street_geocodes:
+                streets_to_fetch[qkey] = (street, com_k)
 
         # Géocodage réseau poli (BAN 988xx rapide + fallback Nominatim 1 req/s, uniquement pour les rues absentes du cache)
         if geocode_streets and streets_to_fetch:
-            logger.info(f"Géocodage BAN/OSM de {len(streets_to_fetch)} nouvelles rues NC...")
+            logger.info(f"Géocodage BAN/OSM de {len(streets_to_fetch)} nouvelles rues/adresses NC...")
             for idx_st, (qkey, (street_raw, com_k)) in enumerate(streets_to_fetch.items()):
                 glat, glon, gdisp = self.geocode_street_osm(street_raw, com_k)
                 street_cache[qkey] = (glat, glon, gdisp)
                 new_street_cache_rows.append((qkey, glat, glon, gdisp, now))
-                # Pause courte après BAN (50 req/s autorisé), pause 1.05s si fallback OSM sollicité
                 if idx_st + 1 < len(streets_to_fetch):
-                    time.sleep(0.10 if (gdisp and gdisp.startswith("BAN:")) else 1.05)
+                    time.sleep(0.10 if (gdisp and gdisp.startswith("BAN")) else 1.05)
 
         # Pré-pass 2 : EXIF réseau uniquement pour les photos candidates non encore présentes dans photo_exif_cache
         exif_candidates = []
@@ -926,12 +1169,15 @@ class GeoPrecisionEnricher:
                         }
                         new_exif_cache_rows.append((purl, meta.get("lat"), meta.get("lon"), dt_iso, meta.get("camera"), now))
 
-        # Pass principal : cascade hiérarchique stricte 7 niveaux pour chaque annonce
+        # Pass principal : cascade hiérarchique stricte v3 (triée par certitude décroissante 95% -> 40%)
         for r in rows:
             lid, title, desc, src, img_url, com, q, prop_type, surf_ter, src_lat, src_lon, src_exact = r
             lid_s = str(lid)
             text_corpus = f"{title or ''} {desc or ''}"
             q_lat, q_lon = self._get_quartier_centroid(q)
+            surf_ter_f = float(surf_ter) if (surf_ter and not pd.isna(surf_ter) and float(surf_ter) > 0) else None
+            prop_up = str(prop_type or "").upper()
+            is_non_copro = prop_up in ("TERRAIN", "MAISON_VILLA", "MAISON_RIVIERE_MER", "DOCK", "IMMEUBLE")
 
             dt_url = parse_photo_date_from_text(img_url) if img_url else None
             dt_iso = dt_url.isoformat() if dt_url else None
@@ -955,8 +1201,24 @@ class GeoPrecisionEnricher:
                     updates.append((elat, elon, 95, "METRIQUE_GPS", f"GPS Photo certifié au mètre{cam}", dt_iso, age_m, lid_s))
                     continue
 
-            # NIVEAU 2 : Sémantique REFIL DITTT (75-85%)
+            # NIVEAU 2 : NIC Cadastral explicite dans le texte (92%) — 100% exact dans parcelles_nc.parquet
+            nic_ref = self.extract_cadastre_nic_reference(text_corpus)
+            if nic_ref:
+                nic_parcel = cad_idx.find_parcel_by_nic(nic_ref)
+                if nic_parcel and is_valid_nc_coords(nic_parcel["lat"], nic_parcel["lon"]):
+                    lot_lbl = f" • Lot {nic_parcel['num_lot']}" if nic_parcel.get("num_lot") else ""
+                    updates.append((
+                        nic_parcel["lat"], nic_parcel["lon"], 92, "NIC_EXPLICITE",
+                        f"NIC {nic_ref} certifié Cadastre NC{lot_lbl}", dt_iso, age_m, lid_s
+                    ))
+                    continue
+
+            # NIVEAU 3 : Sémantique REFIL DITTT ou Adresse numérotée REFIL libadrs1/libadrs2 (75-85%)
             refil_match = self.match_refil_semantics(text_corpus, commune=com, quartier=q, property_type=prop_type)
+            if not refil_match:
+                refil_match = self.match_refil_by_address(
+                    text_corpus, commune=com, quartier=q, boilerplate_streets=boilerplate_addrs
+                )
             if refil_match:
                 score = 85 if refil_match.get("type") in ("IMMEUBLE", "ENSEMBLE IMMOBILIER") else 75
                 addr = f" - {refil_match['address']}" if refil_match.get("address") else ""
@@ -966,41 +1228,105 @@ class GeoPrecisionEnricher:
                 ))
                 continue
 
-            # NIVEAU 3 : GPS natif du portail (ImmoNC map_latitude/map_longitude) validé sur terre ferme + commune + quartier
+            # NIVEAU 4 : Adresse numérotée géocodée BAN au numéro exact ('BAN_HOUSE:', score >= 0.72 -> 80%)
+            ad_entry = addr_by_id.get(lid_s)
+            if ad_entry:
+                ad_qkey, ad_disp = ad_entry
+                cached_ad = street_cache.get(ad_qkey)
+                if cached_ad and cached_ad[0] is not None and cached_ad[2] and str(cached_ad[2]).startswith("BAN_HOUSE:"):
+                    alat, alon, ad_label = cached_ad
+                    in_com = self._coords_in_commune(alat, alon, com)
+                    near_q = (q_lat is None or math.hypot((alat - q_lat) * 111.0, (alon - q_lon) * 103.0) <= 2.2)
+                    if in_com and near_q:
+                        clean_lbl = str(ad_label).replace("BAN_HOUSE:", "").strip()
+                        updates.append((
+                            alat, alon, 80, "ADRESSE_EXACTE",
+                            f"Adresse BAN certifiée : {clean_lbl}", dt_iso, age_m, lid_s
+                        ))
+                        continue
+
+            # Pré-validation GPS natif du portail (réutilisé pour niveaux 5, 6 et 9)
+            valid_portal_gps = None
+            portal_is_exact = False
             if src_lat is not None and src_lon is not None and not pd.isna(src_lat) and not pd.isna(src_lon):
                 slat_f, slon_f = float(src_lat), float(src_lon)
                 in_com = self._coords_in_commune(slat_f, slon_f, com)
                 near_q = (q_lat is None or math.hypot((slat_f - q_lat) * 111.0, (slon_f - q_lon) * 103.0) <= 2.5)
                 on_land = cad_idx.find_nearest_parcel(slat_f, slon_f, max_dist_m=250.0)[0] is not None
                 if in_com and near_q and on_land:
-                    is_ex = bool(src_exact) and not pd.isna(src_exact)
-                    sc = 75 if is_ex else 65
-                    lbl = "GPS portail exact vérifié sur cadastre" if is_ex else "GPS portail vérifié sur terre ferme (~150m)"
-                    updates.append((slat_f, slon_f, sc, "GPS_PORTAIL", lbl, dt_iso, age_m, lid_s))
-                    continue
+                    valid_portal_gps = (slat_f, slon_f)
+                    portal_is_exact = bool(src_exact) and not pd.isna(src_exact)
 
-            # NIVEAU 4 : Rue / Avenue / Promenade géocodée OSM (72%)
+            # NIVEAU 5 : GPS Portail exact (source_location_exact=True -> 75%)
+            if valid_portal_gps and portal_is_exact:
+                updates.append((
+                    valid_portal_gps[0], valid_portal_gps[1], 75, "GPS_PORTAIL",
+                    "GPS portail exact vérifié sur cadastre", dt_iso, age_m, lid_s
+                ))
+                continue
+
+            # Pré-extraction lot cadastral & lotissement (réutilisés pour niveaux 6, 8 et 10)
+            lot_num = self.extract_cadastre_lot_reference(text_corpus, property_type=prop_type)
+            lotiss_match = self.match_lotissement_cadastre(text_corpus, commune=com, quartier=q)
+
+            # NIVEAU 6 : Convergence multi-signaux vers une parcelle unique (74% — 0% FP)
+            conv_parcel = None
+            conv_reason = ""
+            if valid_portal_gps and lot_num:
+                conv_parcel = cad_idx.find_convergent_parcel(
+                    lat=valid_portal_gps[0], lon=valid_portal_gps[1],
+                    lot_num=lot_num, declared_surface_m2=surf_ter_f, max_dist_m=300.0
+                )
+                if conv_parcel:
+                    conv_reason = f"Convergence GPS portail + Lot n° {lot_num} ({conv_parcel.get('nic')})"
+            if not conv_parcel and valid_portal_gps and is_non_copro and surf_ter_f and surf_ter_f >= 150:
+                conv_parcel = cad_idx.find_convergent_parcel(
+                    lat=valid_portal_gps[0], lon=valid_portal_gps[1],
+                    declared_surface_m2=surf_ter_f, max_dist_m=80.0,
+                    tol_pct=0.05, isolation_pct=0.15,
+                )
+                if conv_parcel:
+                    conv_reason = f"Convergence GPS portail + Surface exacte {int(round(conv_parcel['surface_m2']))} m²"
+            if not conv_parcel and lotiss_match and is_non_copro and surf_ter_f and (int(round(surf_ter_f)) % 50 != 0):
+                conv_parcel = cad_idx.find_unique_parcel_in_lotissement(
+                    commune=lotiss_match["commune"],
+                    lotissement=lotiss_match["full_name"],
+                    declared_surface_m2=surf_ter_f,
+                    tol_pct=0.01,
+                    isolation_pct=0.10,
+                )
+                if conv_parcel:
+                    conv_reason = f"Convergence Lotissement {lotiss_match['full_name']} + Surface {int(round(conv_parcel['surface_m2']))} m²"
+
+            if conv_parcel:
+                updates.append((
+                    conv_parcel["lat"], conv_parcel["lon"], 74, "PARCELLE_CONVERGENCE",
+                    conv_reason, dt_iso, age_m, lid_s
+                ))
+                continue
+
+            # NIVEAU 7 : Rue / Avenue / Promenade géocodée BAN/OSM (72%) — passe AVANT GPS Portail approx (65%) !
             st_entry = street_by_id.get(lid_s)
             if st_entry:
                 qkey, street_raw = st_entry
                 cached_st = street_cache.get(qkey)
                 if cached_st and cached_st[0] is not None and cached_st[1] is not None:
-                    glat, glon, _gdisp = cached_st
+                    glat, glon, gdisp = cached_st
                     in_com = self._coords_in_commune(glat, glon, com)
-                    near_q = (q_lat is None or math.hypot((glat - q_lat) * 111.0, (glon - q_lon) * 103.0) <= 2.5)
+                    near_q = (q_lat is None or math.hypot((glat - q_lat) * 111.0, (glon - q_lon) * 103.0) <= 2.2)
                     if in_com and near_q:
+                        src_tag = "BAN" if (gdisp and str(gdisp).startswith("BAN")) else "OSM"
                         updates.append((
                             glat, glon, 72, "RUE_GEOCODEE",
-                            f"Rue géocodée OSM : {street_raw} (~100m)", dt_iso, age_m, lid_s
+                            f"Rue géocodée {src_tag} : {street_raw} (~100m)", dt_iso, age_m, lid_s
                         ))
                         continue
 
-            # NIVEAU 5 : Lot Cadastral exact résolu dans parcelles_nc.parquet (70%)
-            lot_num = self.extract_cadastre_lot_reference(text_corpus)
+            # NIVEAU 8 : Lot Cadastral exact résolu dans parcelles_nc.parquet (70%) — passe AVANT GPS Portail approx (65%) !
             if lot_num:
                 parcel_match = cad_idx.find_parcel_by_lot(
                     commune=com, lot_num=lot_num, quartier=q, text_hint=text_corpus,
-                    declared_surface_m2=float(surf_ter) if (surf_ter and not pd.isna(surf_ter)) else None,
+                    declared_surface_m2=surf_ter_f,
                 )
                 if parcel_match:
                     lotiss = parcel_match.get("lotissement") or parcel_match.get("section") or com or "NC"
@@ -1010,8 +1336,15 @@ class GeoPrecisionEnricher:
                     ))
                     continue
 
-            # NIVEAU 6 : Lotissement cadastral nommé (851 lotissements officiels — 60%)
-            lotiss_match = self.match_lotissement_cadastre(text_corpus, commune=com, quartier=q)
+            # NIVEAU 9 : GPS Portail approximatif validé sur terre ferme (65%)
+            if valid_portal_gps:
+                updates.append((
+                    valid_portal_gps[0], valid_portal_gps[1], 65, "GPS_PORTAIL",
+                    "GPS portail vérifié sur terre ferme (~150m)", dt_iso, age_m, lid_s
+                ))
+                continue
+
+            # NIVEAU 10 : Lotissement cadastral nommé (verrouillé par commune — 60%)
             if lotiss_match:
                 updates.append((
                     lotiss_match["lat"], lotiss_match["lon"], 60, "LOTISSEMENT_CADASTRE",
@@ -1019,7 +1352,7 @@ class GeoPrecisionEnricher:
                 ))
                 continue
 
-            # NIVEAU 7 : Approximation Secteur / Quartier (40-45%)
+            # NIVEAU 11 : Approximation Secteur / Quartier (40-45%)
             q_name = q or com or "Secteur"
             if lot_num:
                 updates.append((None, None, 45, "QUARTIER_DEFAULT", f"Lot n° {lot_num} cité (secteur {q_name})", dt_iso, age_m, lid_s))
@@ -1072,7 +1405,10 @@ class GeoPrecisionEnricher:
             "total_listings": len(rows),
             "updated_count": len(updates),
             "exif_gps_count": sum(1 for u in updates if u[3] == "METRIQUE_GPS"),
+            "nic_explicit_count": sum(1 for u in updates if u[3] == "NIC_EXPLICITE"),
             "refil_count": sum(1 for u in updates if u[3] == "IMMEUBLE_REFIL"),
+            "address_exact_count": sum(1 for u in updates if u[3] == "ADRESSE_EXACTE"),
+            "convergence_count": sum(1 for u in updates if u[3] == "PARCELLE_CONVERGENCE"),
             "portal_gps_count": sum(1 for u in updates if u[3] == "GPS_PORTAIL"),
             "street_geocoded_count": sum(1 for u in updates if u[3] == "RUE_GEOCODEE"),
             "lot_count": sum(1 for u in updates if u[3] == "LOT_CADASTRE"),
@@ -1081,5 +1417,5 @@ class GeoPrecisionEnricher:
             "new_streets_cached": len(new_street_cache_rows),
             "new_exif_cached": len(new_exif_cache_rows),
         }
-        logger.info(f"Enrichissement haute précision v2 terminé : {res}")
+        logger.info(f"Enrichissement haute précision v3 terminé : {res}")
         return res

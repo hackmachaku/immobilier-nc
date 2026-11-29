@@ -268,10 +268,13 @@ def _fuse_cluster_fields(canonical: Dict[str, Any], siblings: List[Dict[str, Any
         "lat", "lon", "latPrecise", "lonPrecise", "precisionScore", "precisionLevel",
         "precisionDetail", "precisionBadge", "precisionBadgeClass", "precisionDot",
         "isCadastreCertifie", "cadastreStatus", "cadastreComment", "cadastreNic",
-        "cadastreLot", "cadastreLotissement", "cadastreSection", "cadastreCommune",
-        "cadastreContenance", "cadastreSurfaceM2", "cadastreTypologie",
-        "surfaceEcartM2", "surfaceEcartPct", "surfaceEcartStatus", "surfaceEcartLabel",
-        "isConforme", "refilNom", "refilType", "refilAdresse", "refilLivraison", "refilGestion",
+        "cadastreLot", "cadastreLotissement", "cadastreSection", "cadastreSectionPurity",
+        "cadastreCommune", "cadastreContenance", "cadastreSurfaceM2", "cadastreTypologie",
+        "cadastreDistanceM", "lotissementParcelCount", "lotissementMedianSurfaceM2",
+        "isTerreCoutumiere", "refilRueCandidates", "surfaceParcelleAssietteM2",
+        "adresseOfficielle", "surfaceEcartM2", "surfaceEcartPct", "surfaceEcartStatus",
+        "surfaceEcartLabel", "isConforme", "refilNom", "refilType", "refilAdresse",
+        "refilLivraison", "refilGestion", "refilQuartier", "refilDistanceM",
     )
     for sib in sorted_sibs:
         sib_prec = int(sib.get("precisionScore") or 40)

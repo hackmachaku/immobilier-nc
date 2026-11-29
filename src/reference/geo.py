@@ -9,9 +9,12 @@ from src.models.listing import Commune
 
 
 def normalize_text(text: str) -> str:
-    """Supprime les accents, met en minuscules et nettoie la ponctuation."""
+    """Supprime les accents, met en minuscules et nettoie la ponctuation (en préservant les frontières de mots sur apostrophes typographiques)."""
     if not text:
         return ""
+    # Remplacer apostrophes courbes/droites et tirets par des espaces AVANT l'encodage ASCII
+    # afin d'éviter la fusion de mots (ex: "l’immeuble" -> "limmeuble")
+    text = re.sub(r"[’'ʻʼ`´\-–—/]", " ", str(text))
     text = unicodedata.normalize("NFKD", text).encode("ASCII", "ignore").decode("utf-8")
     text = re.sub(r"[^a-zA-Z0-9\s]", " ", text)
     return " ".join(text.lower().split())

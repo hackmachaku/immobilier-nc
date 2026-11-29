@@ -1232,19 +1232,34 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                 prec_score = safe_int(row.get("precision_score"), 40)
                 prec_level = safe_str(row.get("precision_level"), "QUARTIER_DEFAULT")
                 prec_detail = safe_str(row.get("precision_detail"), f"Approximation secteur {quartier}")
-                if bounds_invalidated or (lat_p is None and prec_level in ("METRIQUE_GPS", "IMMEUBLE_REFIL", "LOT_CADASTRE", "GPS_PORTAIL", "RUE_GEOCODEE", "LOTISSEMENT_CADASTRE")):
+                if bounds_invalidated or (lat_p is None and prec_level in (
+                    "METRIQUE_GPS", "NIC_EXPLICITE", "IMMEUBLE_REFIL", "ADRESSE_EXACTE",
+                    "PARCELLE_CONVERGENCE", "LOT_CADASTRE", "GPS_PORTAIL", "RUE_GEOCODEE", "LOTISSEMENT_CADASTRE"
+                )):
                     prec_score = 40
                     prec_level = "QUARTIER_DEFAULT"
                     prec_detail = f"Approximation secteur {quartier}"
 
-                if prec_score >= 95 or prec_level == "METRIQUE_GPS":
+                if prec_level == "METRIQUE_GPS" or prec_score >= 95:
                     prec_badge = "🟢 95% GPS Photo"
                     prec_badge_class = "border-emerald-500/40 text-emerald-400 bg-emerald-950/40"
                     prec_dot = "bg-emerald-400"
-                elif prec_level == "IMMEUBLE_REFIL" or prec_score >= 80:
+                elif prec_level == "NIC_EXPLICITE":
+                    prec_badge = f"🏛️ {prec_score}% NIC Certifié"
+                    prec_badge_class = "border-emerald-400/50 text-emerald-300 bg-emerald-950/50"
+                    prec_dot = "bg-emerald-300"
+                elif prec_level == "IMMEUBLE_REFIL":
                     prec_badge = f"🔵 {prec_score}% Immeuble REFIL"
                     prec_badge_class = "border-blue-500/40 text-blue-400 bg-blue-950/40"
                     prec_dot = "bg-blue-400"
+                elif prec_level == "ADRESSE_EXACTE":
+                    prec_badge = f"📮 {prec_score}% Adresse BAN"
+                    prec_badge_class = "border-teal-400/50 text-teal-300 bg-teal-950/40"
+                    prec_dot = "bg-teal-400"
+                elif prec_level == "PARCELLE_CONVERGENCE":
+                    prec_badge = f"🎯 {prec_score}% Parcelle Certifiée"
+                    prec_badge_class = "border-emerald-500/40 text-emerald-300 bg-emerald-950/40"
+                    prec_dot = "bg-emerald-400"
                 elif prec_level == "RUE_GEOCODEE":
                     prec_badge = f"🛣️ {prec_score}% Rue Géocodée"
                     prec_badge_class = "border-sky-500/40 text-sky-300 bg-sky-950/40"
@@ -1438,6 +1453,30 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                     canary_report=canary_rep,
                 )
                 listings = public_listings
+                # Statistiques temps réel de couverture Cadastrale & REFIL (exposées au dashboard Qualité)
+                n_pub = max(1, len(listings))
+                n_cert = sum(1 for x in listings if x.get("isCadastreCertifie"))
+                n_ctx_prec = sum(1 for x in listings if (not x.get("isCadastreCertifie")) and int(x.get("precisionScore") or 40) >= 60)
+                n_sec_ok = sum(1 for x in listings if x.get("cadastreSectionPurity") is not None)
+                n_lotiss = sum(1 for x in listings if x.get("cadastreLotissement"))
+                n_refil = sum(1 for x in listings if x.get("refilNom"))
+                n_addr = sum(1 for x in listings if x.get("adresseOfficielle"))
+                n_cout = sum(1 for x in listings if x.get("isTerreCoutumiere"))
+                q_report["cadastreCoverage"] = {
+                    "publishedTotal": len(listings),
+                    "certifiedNicCount": n_cert,
+                    "certifiedNicPct": round(100.0 * n_cert / n_pub, 1),
+                    "preciseContextCount": n_ctx_prec,
+                    "preciseContextPct": round(100.0 * n_ctx_prec / n_pub, 1),
+                    "totalPreciseGeoCount": n_cert + n_ctx_prec,
+                    "totalPreciseGeoPct": round(100.0 * (n_cert + n_ctx_prec) / n_pub, 1),
+                    "verifiedSectionCount": n_sec_ok,
+                    "verifiedSectionPct": round(100.0 * n_sec_ok / n_pub, 1),
+                    "lotissementCount": n_lotiss,
+                    "refilCount": n_refil,
+                    "officialAddressCount": n_addr,
+                    "terreCoutumiereCount": n_cout,
+                }
                 with _CACHE_LOCK:
                     _CACHED_QUALITY_REPORT = q_report
             except Exception as e:
