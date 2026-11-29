@@ -216,3 +216,18 @@ def test_auto_quality_control_runs_on_every_import(tmp_path):
     assert (log_dir / "quality_gate_history.jsonl").exists()
     assert qc2["summary"]["publishedCount"] == 1
 
+
+def test_geo_precision_v2_street_and_lotissement_extraction():
+    """Vérifie l'extraction propre de noms de rues et la résolution de lotissements cadastraux."""
+    from src.analysis.geo_precision_enricher import GeoPrecisionEnricher
+
+    assert GeoPrecisionEnricher.extract_street_reference("Bureau idéalement situé rue Jules Ferry à Nouméa") == "rue Jules Ferry"
+    assert GeoPrecisionEnricher.extract_street_reference("Appartement proche promenade Pierre Vernier avec vue") == "promenade Pierre Vernier"
+    assert GeoPrecisionEnricher.extract_street_reference("Maison dans une rue calme sans issue") is None
+
+    enr = GeoPrecisionEnricher()
+    assert len(enr.lotissement_entries) > 100
+    assert enr._coords_in_commune(-22.302, 166.444, "NOUMEA") is True
+    assert enr._coords_in_commune(-22.302, 166.444, "PAITA") is False
+
+

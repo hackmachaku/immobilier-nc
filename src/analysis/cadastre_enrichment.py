@@ -644,23 +644,31 @@ class CadastreSpatialIndex:
         except (ValueError, TypeError):
             return item
 
-        # Garde-fou foncier : Si le score de précision géographique est de niveau quartier (<= 50%),
-        # la localisation est une approximation sectorielle (~500m d'incertitude).
-        # On ne doit PAS attribuer arbitrairement la parcelle ou l'immeuble situés sous le centroïde !
+        # Garde-fou foncier : seules les localisations certifiées à la parcelle/immeuble (EXIF 95%, REFIL 75-85%,
+        # LOT_CADASTRE 70%, GPS_PORTAIL exact 75%) reçoivent une certification cadastrale NIC.
+        # Les niveaux indicatifs (Quartier 40-45%, Lotissement 60%, GPS Portail approx 65%, Rue 72%) conservent
+        # leurs coordonnées précises sur la carte sans attribuer arbitrairement un NIC de parcelle voisine !
         prec_score = item.get("precisionScore")
         if prec_score is None:
             prec_score = item.get("precision_score")
+        prec_lvl_str = str(item.get("precisionLevel") or item.get("precision_level") or "").upper()
 
-        is_approx_quartier = False
-        if prec_score is not None:
-            try:
-                is_approx_quartier = float(prec_score) <= 50.0
-            except (ValueError, TypeError):
-                pass
+        is_parcel_certifiable = prec_lvl_str in ("METRIQUE_GPS", "IMMEUBLE_REFIL", "LOT_CADASTRE") or (
+            prec_lvl_str == "GPS_PORTAIL" and prec_score is not None and float(prec_score) >= 75.0
+        )
+        # Compatibilité avec tests unitaires passant des coordonnées GPS directes sans metadata precisionLevel
+        if not prec_lvl_str:
+            if prec_score is None:
+                is_parcel_certifiable = True
+            else:
+                try:
+                    is_parcel_certifiable = float(prec_score) > 50.0
+                except (ValueError, TypeError):
+                    is_parcel_certifiable = False
 
-        item["isCadastreCertifie"] = not is_approx_quartier
+        item["isCadastreCertifie"] = is_parcel_certifiable
 
-        if is_approx_quartier:
+        if not is_parcel_certifiable:
             com_lbl = str(item.get("commune") or "Nouméa")
             cat_lbl = str(item.get("category") or "")
             if com_lbl.lower() in ("autre", "brousse"):
@@ -669,8 +677,18 @@ class CadastreSpatialIndex:
                 typo_lbl = "Terrain / Foncier"
             else:
                 typo_lbl = "Secteur Résidentiel / Urbain"
-            item["cadastreStatus"] = "INDICATIF_QUARTIER"
-            item["cadastreComment"] = "Localisation indicative à l'échelle du quartier (~500m). Parcelle exacte et copropriété non certifiables sans adresse ou nom de résidence."
+            if prec_lvl_str == "RUE_GEOCODEE":
+                item["cadastreStatus"] = "INDICATIF_RUE"
+                item["cadastreComment"] = "Localisation précise à l'échelle de la rue (~100m). Numéro de parcelle NIC non certifié sans numéro de rue ou lot."
+            elif prec_lvl_str == "GPS_PORTAIL":
+                item["cadastreStatus"] = "INDICATIF_PORTAIL"
+                item["cadastreComment"] = "Position fournie par le portail source et vérifiée sur terre ferme (~150m). Parcelle NIC exacte non certifiée."
+            elif prec_lvl_str == "LOTISSEMENT_CADASTRE":
+                item["cadastreStatus"] = "INDICATIF_LOTISSEMENT"
+                item["cadastreComment"] = "Localisation au cœur du lotissement cadastral identifié (~150-200m). Numéro de lot exact non communiqué."
+            else:
+                item["cadastreStatus"] = "INDICATIF_QUARTIER"
+                item["cadastreComment"] = "Localisation indicative à l'échelle du quartier (~500m). Parcelle exacte et copropriété non certifiables sans adresse ou nom de résidence."
             item["cadastreNic"] = None
             item["cadastreLot"] = None
             item["cadastreLotissement"] = None

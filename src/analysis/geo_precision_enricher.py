@@ -138,8 +138,10 @@ class GeoPrecisionEnricher:
     def __init__(self, cadastre_dir: Optional[Path] = None):
         self.cadastre_dir = cadastre_dir or (Path(__file__).resolve().parent.parent.parent / "data" / "cadastre")
         self.refil_entries: List[Dict[str, Any]] = []
+        self.lotissement_entries: List[Dict[str, Any]] = []
         self.is_refil_loaded = False
         self._load_refil_dictionary()
+        self._load_lotissements_dictionary()
 
     def _load_refil_dictionary(self) -> None:
         """Charge et indexe les noms de résidences, immeubles et lotissements du REFIL DITTT."""
@@ -236,6 +238,260 @@ class GeoPrecisionEnricher:
                 logger.info(f"Dictionnaire REFIL chargé (filtré anti-toponymes) : {len(self.refil_entries)} repères indexés.")
             except Exception as e:
                 logger.warning(f"Erreur lors du chargement de refil_nc.parquet : {e}")
+
+    def _load_lotissements_dictionary(self) -> None:
+        """Indexe les lotissements nommés depuis parcelles_nc.parquet (barycentres officiels, niveau 60%)."""
+        parcelles_path = self.cadastre_dir / "parcelles_nc.parquet"
+        if not parcelles_path.exists():
+            return
+        from src.reference.geo import normalize_text
+        blacklist = getattr(self, "_toponym_blacklist", set()) | {
+            "lotissement", "morcellement", "domaine", "centre", "village", "secteur",
+            "commune", "quartier", "zone industrielle", "zone artisanale", "zone",
+            "extension", "tranche", "phase", "parcelle", "propriete", "terrain",
+            "nouvelle caledonie", "grand noumea", "les hauts", "les jardins",
+            "baie des dames", "baie de koutio", "montagne", "vallee", "riviere",
+        }
+        try:
+            with duckdb.connect() as con:
+                try:
+                    con.execute("INSTALL spatial; LOAD spatial;")
+                except Exception:
+                    pass
+                p_str = str(parcelles_path).replace("\\", "/")
+                rows = con.execute(f"""
+                    SELECT UPPER(commune) AS com, lotissement,
+                           AVG(ST_Y(geo_point_2d)) AS lat,
+                           AVG(ST_X(geo_point_2d)) AS lon,
+                           COUNT(*) AS cnt
+                    FROM '{p_str}'
+                    WHERE lotissement IS NOT NULL AND length(lotissement) >= 5 AND geo_point_2d IS NOT NULL
+                    GROUP BY 1, 2
+                    HAVING COUNT(*) >= 3
+                """).fetchall()
+
+            entries = []
+            for com_raw, lot_raw, lat, lon, cnt in rows:
+                com_clean = normalize_text(str(com_raw or "")).upper().replace(" ", "_")
+                if "MONT_DORE" in com_clean:
+                    com_clean = "MONT_DORE"
+                norm_full = normalize_text(str(lot_raw or ""))
+                stripped = re.sub(r"^(?:lotissement|lot|morcellement|zac|domaine)\s+(?:de\s+la\s+|du\s+|des\s+|de\s+|d\s+|la\s+|le\s+|les\s+)?", "", norm_full).strip()
+                cand = stripped if len(stripped) >= 5 else norm_full
+                if len(cand) < 5 or cand in blacklist or norm_full in blacklist or cand.isdigit():
+                    continue
+                if not is_valid_nc_coords(float(lat), float(lon)):
+                    continue
+                entries.append({
+                    "name_clean": cand,
+                    "full_name": str(lot_raw).strip(),
+                    "commune": com_clean,
+                    "lat": round(float(lat), 6),
+                    "lon": round(float(lon), 6),
+                    "count": int(cnt),
+                })
+            entries.sort(key=lambda x: len(x["name_clean"]), reverse=True)
+            self.lotissement_entries = entries
+            logger.info(f"Index lotissements cadastraux chargé : {len(entries)} lotissements nommés.")
+        except Exception as e:
+            logger.warning(f"Impossible de charger les lotissements cadastraux : {e}")
+
+    @staticmethod
+    def _get_quartier_centroid(quartier: Optional[str]) -> Tuple[Optional[float], Optional[float]]:
+        if not quartier or str(quartier).strip().lower() in ("secteur calédonien", "secteur", "none", "nan", ""):
+            return None, None
+        try:
+            from src.reference.geo import get_geo_referential, normalize_text
+            geo_ref = get_geo_referential()
+            q_key = normalize_text(str(quartier))
+            q_info = geo_ref.quartiers_index.get(q_key)
+            if not q_info and q_key in geo_ref.aliases:
+                q_info = geo_ref.quartiers_index.get(geo_ref.aliases[q_key])
+            if not q_info:
+                q_info = geo_ref.quartiers_index.get(f"zac {q_key}")
+            if q_info:
+                q_dict = q_info[-1] if isinstance(q_info, tuple) else q_info
+                if isinstance(q_dict, dict):
+                    return q_dict.get("latitude"), q_dict.get("longitude")
+        except Exception:
+            pass
+        return None, None
+
+    @staticmethod
+    def _coords_in_commune(lat: float, lon: float, commune: Optional[str]) -> bool:
+        from src.reference.geo import normalize_text
+        if not is_valid_nc_coords(lat, lon):
+            return False
+        COMMUNE_BOUNDS = {
+            "NOUMEA": (-22.3120, -22.2169, 166.4050, 166.5062),
+            "DUMBEA": (-22.2274, -22.0799, 166.3918, 166.5931),
+            "MONT_DORE": (-22.4673, -22.1486, 166.4802, 166.9733),
+            "PAITA": (-22.2436, -21.9438, 166.0812, 166.4217),
+        }
+        com_clean = normalize_text(str(commune or "")).upper().replace(" ", "_")
+        if com_clean in COMMUNE_BOUNDS:
+            bmin, bmax, lmin, lmax = COMMUNE_BOUNDS[com_clean]
+            return bmin <= lat <= bmax and lmin <= lon <= lmax
+        if com_clean == "AUTRE":
+            return not (-22.48 <= lat <= -22.05 and 166.05 <= lon <= 167.00)
+        return True
+
+    def match_lotissement_cadastre(
+        self,
+        text: str,
+        commune: Optional[str] = None,
+        quartier: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Croise le texte de l'annonce avec les 851 lotissements nommés du Cadastre NC (score 60%)."""
+        if not text or not self.lotissement_entries:
+            return None
+        from src.reference.geo import normalize_text
+        raw_body = re.sub(r'(?:contact|tél|tel|email|mail|agent)\s*:.*', '', text, flags=re.IGNORECASE)
+        text_norm = normalize_text(raw_body)
+        if not text_norm:
+            return None
+
+        com_clean = normalize_text(str(commune or "")).upper().replace(" ", "_")
+        q_lat, q_lon = self._get_quartier_centroid(quartier)
+
+        for entry in self.lotissement_entries:
+            if com_clean and com_clean != "AUTRE" and entry["commune"] != com_clean:
+                continue
+            name = entry["name_clean"]
+            if name not in text_norm:
+                continue
+            # Exiger frontières de mots complètes (et si nom court 5-6 lettres, un déclencheur lotissement/domaine/secteur)
+            if len(name) <= 6:
+                if not re.search(rf"\b(?:lotissement|domaine|secteur|quartier|lot)\s+(?:de\s+la\s+|du\s+|des\s+|de\s+|d\s+|la\s+|le\s+|les\s+)?{re.escape(name)}\b", text_norm):
+                    continue
+            elif not re.search(rf"\b{re.escape(name)}\b", text_norm):
+                continue
+
+            if q_lat is not None and q_lon is not None:
+                dist_km = math.hypot((entry["lat"] - q_lat) * 111.0, (entry["lon"] - q_lon) * 103.0)
+                if dist_km > 3.5:
+                    continue
+            return entry
+        return None
+
+    @staticmethod
+    def extract_street_reference(text: str) -> Optional[str]:
+        """Extrait un nom de rue / avenue / boulevard / promenade / route explicite dans le texte d'annonce."""
+        if not text:
+            return None
+        clean_body = re.sub(r'(?:contact|tél|tel|email|mail|agent|agence|notre\s+bureau)\s*:.*', '', text, flags=re.IGNORECASE)
+        m = re.search(
+            r"\b((?:rue|avenue|boulevard|all[eé]e|impasse|promenade|route\s+de\s+la|route\s+du|route\s+des|route\s+de|chemin\s+de)\s+"
+            r"(?:de\s+la\s+|du\s+|des\s+|de\s+|d['’]|l['’]|la\s+|le\s+|les\s+)?"
+            r"[A-ZÀ-Ÿa-zà-ÿ0-9'’\-]{3,}(?:\s+[A-ZÀ-Ÿa-zà-ÿ0-9'’\-]{2,}){0,3})",
+            clean_body,
+            re.IGNORECASE,
+        )
+        if not m:
+            return None
+        cand = m.group(1).strip()
+        # Tronquer aux mots de rupture syntaxique
+        cand = re.split(
+            r"\b(?:calme|tranquille|paisible|r[eé]sidentielle?|sans\s+issue|tr[eè]s|proche|avec|dans|sur|pour|au|aux|"
+            r"et\s+d|et\s+l|et\s+la|et\s+du|et\s+des|comprenant|offrant|situ[eé]e?|nich[eé]e?|profitez|contact|"
+            r"le\s+bien|les\s+nombreux|quartier|noum[eé]a|dumb[eé]a|pa[iï]ta|mont[- ]dore|immeuble|r[eé]sidence|"
+            r"centre|commerces?|vue|id[eé]al|randonn[eé]e|for[eê]t|[àa]\s+quelques)\b",
+            cand,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0].strip(" ,.;:-–—")
+        words = cand.split()
+        if len(words) < 2 or len(cand) < 8:
+            return None
+        # Rejeter les expressions génériques ("rue calme", "route principale", "chemin d'accès", "avenue principale")
+        low = cand.lower()
+        if any(g in low for g in (
+            "principale", "secondaire", "acces", "accès", "privee", "privée", "passante",
+            "commercante", "commerçante", "pietonne", "piétonne", "en terre", "goudron",
+            "beton", "béton", "randonnee", "randonnée", "sens unique", "double sens",
+        )):
+            return None
+        return cand
+
+    @staticmethod
+    def geocode_street_osm(street: str, commune: str) -> Tuple[Optional[float], Optional[float], Optional[str]]:
+        """
+        Géocode une rue de Nouvelle-Calédonie via :
+        1) BAN (api-adresse.data.gouv.fr — Base Adresse Nationale officielle couvrant 988xx NC, ultra-rapide),
+        2) Fallback OpenStreetMap Nominatim borné sur la Nouvelle-Calédonie (sans countrycodes=nc qui renvoie []).
+        """
+        import urllib.parse
+        com_norm = str(commune or "").upper().replace("-", "_").replace(" ", "_")
+        com_display = {
+            "NOUMEA": "Nouméa",
+            "DUMBEA": "Dumbéa",
+            "MONT_DORE": "Le Mont-Dore",
+            "PAITA": "Païta",
+        }.get(com_norm, str(commune or ""))
+        com_centers = {
+            "NOUMEA": (-22.2758, 166.4580),
+            "DUMBEA": (-22.1500, 166.4580),
+            "MONT_DORE": (-22.2650, 166.5650),
+            "PAITA": (-22.1333, 166.3500),
+        }
+        clat, clon = com_centers.get(com_norm, (-22.2758, 166.4580))
+
+        # 1. BAN Officielle (Base Adresse Nationale 988xx)
+        q_ban = f"{street} {com_display}" if com_display and com_display.upper() != "AUTRE" else f"{street} Nouvelle-Calédonie"
+        ban_url = "https://api-adresse.data.gouv.fr/search/?" + urllib.parse.urlencode({
+            "q": q_ban,
+            "limit": 3,
+            "lat": clat,
+            "lon": clon,
+        })
+        try:
+            req = urllib.request.Request(ban_url, headers={"User-Agent": "SentinelImmoNC/2.0 (local-research)"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            for feat in (data.get("features") or []):
+                props = feat.get("properties") or {}
+                coords = (feat.get("geometry") or {}).get("coordinates") or []
+                if len(coords) != 2:
+                    continue
+                lon, lat = float(coords[0]), float(coords[1])
+                postcode = str(props.get("postcode") or "")
+                ftype = str(props.get("type") or "")
+                score = float(props.get("score") or 0.0)
+                # Exiger une vraie rue/numéro/lieu-dit en Nouvelle-Calédonie (988xx) avec score solide
+                if (
+                    (postcode.startswith("988") or is_valid_nc_coords(lat, lon))
+                    and is_valid_nc_coords(lat, lon)
+                    and ftype in ("housenumber", "street", "locality")
+                    and score >= 0.55
+                ):
+                    disp = str(props.get("label") or street)[:180]
+                    return round(lat, 6), round(lon, 6), f"BAN: {disp}"
+        except Exception:
+            pass
+
+        # 2. Fallback OpenStreetMap Nominatim (borné sur le rectangle NC, sans countrycodes=nc)
+        q_osm = f"{street}, {com_display}, Nouvelle-Calédonie" if com_display and com_display.upper() != "AUTRE" else f"{street}, Nouvelle-Calédonie"
+        osm_url = "https://nominatim.openstreetmap.org/search?" + urllib.parse.urlencode({
+            "q": q_osm,
+            "format": "json",
+            "limit": 1,
+            "viewbox": "163.5,-23.1,168.5,-19.5",
+            "bounded": 1,
+        })
+        try:
+            req = urllib.request.Request(osm_url, headers={"User-Agent": "SentinelImmoNC/2.0 (contact@sentinel-immo.nc)"})
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                arr = json.loads(resp.read().decode("utf-8"))
+            if isinstance(arr, list) and arr:
+                lat = float(arr[0]["lat"])
+                lon = float(arr[0]["lon"])
+                osm_cls = str(arr[0].get("class") or "")
+                disp = str(arr[0].get("display_name") or street)[:180]
+                if is_valid_nc_coords(lat, lon) and osm_cls in ("highway", "place", "building", "amenity", "tourism"):
+                    return round(lat, 6), round(lon, 6), f"OSM: {disp}"
+        except Exception:
+            pass
+        return None, None, None
 
     def extract_photo_metadata(self, photo_url: Optional[str]) -> Dict[str, Any]:
         """Extrait les métadonnées EXIF (GPS, date, modèle) avec cache mémoire."""
@@ -555,15 +811,28 @@ class GeoPrecisionEnricher:
         """Enrichit une collection complète d'annonces."""
         return [self.enrich_listing_dict(l) for l in listings]
 
-    def enrich_database_table(self, db_path: Optional[Path] = None, max_exif_downloads: int = 150) -> Dict[str, Any]:
+    def enrich_database_table(
+        self,
+        db_path: Optional[Path] = None,
+        max_exif_downloads: int = 80,
+        geocode_streets: bool = True,
+        max_street_geocodes: int = 60,
+    ) -> Dict[str, Any]:
         """
-        Scanne la base DuckDB et applique l'enrichissement haute précision et la datation
-        directement dans les colonnes dédiées de la table listings.
-        Tous les appels réseau EXIF sont exécutés HORS connexion DuckDB pour zéro conflit RW/RO.
+        Scanne la base DuckDB et applique l'enrichissement géographique 7 niveaux + datation :
+        1. METRIQUE_GPS (95%)       : EXIF GPS photo (avec cache persistant DuckDB photo_exif_cache)
+        2. IMMEUBLE_REFIL (75-85%)  : Résidence / Immeuble officiel REFIL DITTT
+        3. GPS_PORTAIL (65-75%)     : Coordonnées natives portail (ImmoNC) validées sur terre ferme + commune + quartier
+        4. RUE_GEOCODEE (72%)       : Rue / Avenue / Promenade géocodée OSM (cache persistant geo_street_cache)
+        5. LOT_CADASTRE (70%)       : Numéro de lot résolu dans parcelles_nc.parquet (<= 2,5 km + surface)
+        6. LOTISSEMENT_CADASTRE (60%): Lotissement nommé dans parcelles_nc.parquet (851 lotissements)
+        7. QUARTIER_DEFAULT (40-45%): Placement indicatif sur parcelle du quartier (~500m)
         """
         from src.storage.database import PropertyDatabase, _DB_LOCK
         from src.analysis.cadastre_enrichment import get_cadastre_index
+        from src.reference.geo import normalize_text
         import pandas as pd
+        import time
 
         db = PropertyDatabase(db_path=db_path)
         db._init_schema()
@@ -571,153 +840,219 @@ class GeoPrecisionEnricher:
 
         with _DB_LOCK, db.get_connection(read_only=True) as con:
             rows = con.execute("""
-                SELECT id, title, description, source, image_url, commune, quartier, property_type, surface_terrain_m2
+                SELECT id, title, description, source, image_url, commune, quartier, property_type,
+                       surface_terrain_m2, source_lat, source_lon, source_location_exact
                 FROM listings
                 WHERE is_active = TRUE;
             """).fetchall()
 
-        logger.info(f"Enrichissement haute précision de {len(rows)} annonces en base...")
-        updates = []
+            # Charger les caches persistants DuckDB (rues OSM & EXIF photos)
+            street_cache: Dict[str, Tuple[Optional[float], Optional[float], Optional[str]]] = {}
+            try:
+                for qk, slat, slon, sdisp in con.execute("SELECT query_key, lat, lon, display_name FROM geo_street_cache").fetchall():
+                    street_cache[str(qk)] = (
+                        float(slat) if slat is not None else None,
+                        float(slon) if slon is not None else None,
+                        str(sdisp) if sdisp else None,
+                    )
+            except Exception:
+                pass
 
-        # 1. Analyse locale instantanée (REFIL strict, résolution réelle Lot Cadastre, URL timestamps)
+            exif_db_cache: Dict[str, Dict[str, Any]] = {}
+            try:
+                for purl, elat, elon, edate, ecam in con.execute("SELECT photo_url, lat, lon, date_taken, camera FROM photo_exif_cache").fetchall():
+                    exif_db_cache[str(purl)] = {
+                        "lat": float(elat) if elat is not None else None,
+                        "lon": float(elon) if elon is not None else None,
+                        "date_taken": edate,
+                        "camera": ecam,
+                    }
+            except Exception:
+                pass
+
+        logger.info(
+            f"Enrichissement haute précision v2 de {len(rows)} annonces "
+            f"(cache rues={len(street_cache)}, cache EXIF={len(exif_db_cache)})..."
+        )
         now = datetime.now(timezone.utc)
-        items_to_download_exif = []
+        updates: List[tuple] = []
+        new_street_cache_rows: List[tuple] = []
+        new_exif_cache_rows: List[tuple] = []
+
+        # Pré-pass 1 : collecter les rues uniques à géocoder (non encore en cache)
+        street_by_id: Dict[str, Tuple[str, str]] = {}
+        streets_to_fetch: Dict[str, Tuple[str, str]] = {}
         for r in rows:
-            lid, title, desc, src, img_url, com, q, prop_type, surf_ter = r
-            item_dict = {
-                "id": lid, "title": title, "description": desc, "source": src,
-                "image_url": img_url, "commune": com, "quartier": q, "property_type": prop_type,
-                "surface_terrain_m2": surf_ter,
-            }
+            lid, title, desc, _src, _img, com, _q, _pt, _st, _slat, _slon, _sex = r
+            street = self.extract_street_reference(f"{title or ''} {desc or ''}")
+            if street:
+                com_k = normalize_text(str(com or "NOUMEA")).upper().replace(" ", "_")
+                qkey = f"{normalize_text(street)}|{com_k}"
+                street_by_id[str(lid)] = (qkey, street)
+                if qkey not in street_cache and qkey not in streets_to_fetch and len(streets_to_fetch) < max_street_geocodes:
+                    streets_to_fetch[qkey] = (street, com_k)
+
+        # Géocodage réseau poli (BAN 988xx rapide + fallback Nominatim 1 req/s, uniquement pour les rues absentes du cache)
+        if geocode_streets and streets_to_fetch:
+            logger.info(f"Géocodage BAN/OSM de {len(streets_to_fetch)} nouvelles rues NC...")
+            for idx_st, (qkey, (street_raw, com_k)) in enumerate(streets_to_fetch.items()):
+                glat, glon, gdisp = self.geocode_street_osm(street_raw, com_k)
+                street_cache[qkey] = (glat, glon, gdisp)
+                new_street_cache_rows.append((qkey, glat, glon, gdisp, now))
+                # Pause courte après BAN (50 req/s autorisé), pause 1.05s si fallback OSM sollicité
+                if idx_st + 1 < len(streets_to_fetch):
+                    time.sleep(0.10 if (gdisp and gdisp.startswith("BAN:")) else 1.05)
+
+        # Pré-pass 2 : EXIF réseau uniquement pour les photos candidates non encore présentes dans photo_exif_cache
+        exif_candidates = []
+        if max_exif_downloads > 0:
+            for r in rows:
+                img_url = r[4]
+                if img_url and str(img_url) not in exif_db_cache and any(h in str(img_url) for h in ("gestion.immobilier.nc", "yatoo", "storage.googleapis")):
+                    exif_candidates.append(str(img_url))
+                    if len(exif_candidates) >= max_exif_downloads:
+                        break
+            if exif_candidates:
+                logger.info(f"Scan EXIF GPS de {len(exif_candidates)} nouvelles photos (hors cache DuckDB)...")
+                with ThreadPoolExecutor(max_workers=8) as ex_p:
+                    for purl, meta in zip(exif_candidates, ex_p.map(self.extract_photo_metadata, exif_candidates)):
+                        dt = meta.get("date_taken")
+                        dt_iso = dt.isoformat() if hasattr(dt, "isoformat") else (str(dt) if dt else None)
+                        exif_db_cache[purl] = {
+                            "lat": meta.get("lat"),
+                            "lon": meta.get("lon"),
+                            "date_taken": dt_iso,
+                            "camera": meta.get("camera"),
+                        }
+                        new_exif_cache_rows.append((purl, meta.get("lat"), meta.get("lon"), dt_iso, meta.get("camera"), now))
+
+        # Pass principal : cascade hiérarchique stricte 7 niveaux pour chaque annonce
+        for r in rows:
+            lid, title, desc, src, img_url, com, q, prop_type, surf_ter, src_lat, src_lon, src_exact = r
+            lid_s = str(lid)
             text_corpus = f"{title or ''} {desc or ''}"
+            q_lat, q_lon = self._get_quartier_centroid(q)
 
             dt_url = parse_photo_date_from_text(img_url) if img_url else None
+            dt_iso = dt_url.isoformat() if dt_url else None
             age_m = max(0, (now.year - dt_url.year) * 12 + (now.month - dt_url.month)) if dt_url else None
-            refil_match = self.match_refil_semantics(text_corpus, commune=com, quartier=q, property_type=prop_type)
-            lot_num = self.extract_cadastre_lot_reference(text_corpus)
 
+            # NIVEAU 1 : EXIF GPS Photo (95%)
+            exif_hit = exif_db_cache.get(str(img_url)) if img_url else None
+            if exif_hit and exif_hit.get("date_taken") and not dt_iso:
+                dt_iso = str(exif_hit["date_taken"])
+                try:
+                    dt_parsed = datetime.fromisoformat(dt_iso.replace("Z", "+00:00"))
+                    age_m = max(0, (now.year - dt_parsed.year) * 12 + (now.month - dt_parsed.month))
+                except Exception:
+                    pass
+            if exif_hit and exif_hit.get("lat") and exif_hit.get("lon"):
+                elat, elon = float(exif_hit["lat"]), float(exif_hit["lon"])
+                if self._coords_in_commune(elat, elon, com) and (
+                    q_lat is None or math.hypot((elat - q_lat) * 111.0, (elon - q_lon) * 103.0) <= 4.0
+                ):
+                    cam = f" ({exif_hit['camera']})" if exif_hit.get("camera") else ""
+                    updates.append((elat, elon, 95, "METRIQUE_GPS", f"GPS Photo certifié au mètre{cam}", dt_iso, age_m, lid_s))
+                    continue
+
+            # NIVEAU 2 : Sémantique REFIL DITTT (75-85%)
+            refil_match = self.match_refil_semantics(text_corpus, commune=com, quartier=q, property_type=prop_type)
             if refil_match:
                 score = 85 if refil_match.get("type") in ("IMMEUBLE", "ENSEMBLE IMMOBILIER") else 75
                 addr = f" - {refil_match['address']}" if refil_match.get("address") else ""
                 updates.append((
                     refil_match["lat"], refil_match["lon"], score, "IMMEUBLE_REFIL",
-                    f"REFIL DITTT : {refil_match['full_name']}{addr}",
-                    dt_url.isoformat() if dt_url else None,
-                    age_m, lid
+                    f"REFIL DITTT : {refil_match['full_name']}{addr}", dt_iso, age_m, lid_s
                 ))
-            elif lot_num:
+                continue
+
+            # NIVEAU 3 : GPS natif du portail (ImmoNC map_latitude/map_longitude) validé sur terre ferme + commune + quartier
+            if src_lat is not None and src_lon is not None and not pd.isna(src_lat) and not pd.isna(src_lon):
+                slat_f, slon_f = float(src_lat), float(src_lon)
+                in_com = self._coords_in_commune(slat_f, slon_f, com)
+                near_q = (q_lat is None or math.hypot((slat_f - q_lat) * 111.0, (slon_f - q_lon) * 103.0) <= 2.5)
+                on_land = cad_idx.find_nearest_parcel(slat_f, slon_f, max_dist_m=250.0)[0] is not None
+                if in_com and near_q and on_land:
+                    is_ex = bool(src_exact) and not pd.isna(src_exact)
+                    sc = 75 if is_ex else 65
+                    lbl = "GPS portail exact vérifié sur cadastre" if is_ex else "GPS portail vérifié sur terre ferme (~150m)"
+                    updates.append((slat_f, slon_f, sc, "GPS_PORTAIL", lbl, dt_iso, age_m, lid_s))
+                    continue
+
+            # NIVEAU 4 : Rue / Avenue / Promenade géocodée OSM (72%)
+            st_entry = street_by_id.get(lid_s)
+            if st_entry:
+                qkey, street_raw = st_entry
+                cached_st = street_cache.get(qkey)
+                if cached_st and cached_st[0] is not None and cached_st[1] is not None:
+                    glat, glon, _gdisp = cached_st
+                    in_com = self._coords_in_commune(glat, glon, com)
+                    near_q = (q_lat is None or math.hypot((glat - q_lat) * 111.0, (glon - q_lon) * 103.0) <= 2.5)
+                    if in_com and near_q:
+                        updates.append((
+                            glat, glon, 72, "RUE_GEOCODEE",
+                            f"Rue géocodée OSM : {street_raw} (~100m)", dt_iso, age_m, lid_s
+                        ))
+                        continue
+
+            # NIVEAU 5 : Lot Cadastral exact résolu dans parcelles_nc.parquet (70%)
+            lot_num = self.extract_cadastre_lot_reference(text_corpus)
+            if lot_num:
                 parcel_match = cad_idx.find_parcel_by_lot(
                     commune=com, lot_num=lot_num, quartier=q, text_hint=text_corpus,
-                    declared_surface_m2=float(surf_ter) if surf_ter else None,
+                    declared_surface_m2=float(surf_ter) if (surf_ter and not pd.isna(surf_ter)) else None,
                 )
                 if parcel_match:
                     lotiss = parcel_match.get("lotissement") or parcel_match.get("section") or com or "NC"
                     updates.append((
                         parcel_match["lat"], parcel_match["lon"], 70, "LOT_CADASTRE",
-                        f"Lot n° {lot_num} certifié ({lotiss})",
-                        dt_url.isoformat() if dt_url else None,
-                        age_m, lid
+                        f"Lot n° {lot_num} certifié ({lotiss})", dt_iso, age_m, lid_s
                     ))
-                else:
-                    q_name = q or com or "Secteur"
-                    updates.append((
-                        None, None, 45, "QUARTIER_DEFAULT",
-                        f"Lot n° {lot_num} cité (localisation secteur {q_name})",
-                        dt_url.isoformat() if dt_url else None,
-                        age_m, lid
-                    ))
-            else:
-                if max_exif_downloads > 0 and img_url and ("gestion.immobilier.nc" in img_url or "yatoo" in img_url or "storage.googleapis" in img_url):
-                    items_to_download_exif.append(item_dict)
-                else:
-                    q_name = q or com or "Secteur"
-                    updates.append((
-                        None, None, 40, "QUARTIER_DEFAULT",
-                        f"Approximation centroïde secteur : {q_name}",
-                        dt_url.isoformat() if dt_url else None,
-                        age_m, lid
-                    ))
+                    continue
 
-        # 2. Analyse concurrente EXIF HORS connexion DuckDB
-        if items_to_download_exif:
-            to_process = items_to_download_exif[:max_exif_downloads]
-            remaining = items_to_download_exif[max_exif_downloads:]
-            for it in remaining:
-                lid = it["id"]
-                dt_url = parse_photo_date_from_text(it.get("image_url"))
-                age_m = max(0, (now.year - dt_url.year) * 12 + (now.month - dt_url.month)) if dt_url else None
-                q_name = it.get("quartier") or it.get("commune") or "Secteur"
+            # NIVEAU 6 : Lotissement cadastral nommé (851 lotissements officiels — 60%)
+            lotiss_match = self.match_lotissement_cadastre(text_corpus, commune=com, quartier=q)
+            if lotiss_match:
                 updates.append((
-                    None, None, 40, "QUARTIER_DEFAULT",
-                    f"Approximation centroïde secteur : {q_name}",
-                    dt_url.isoformat() if dt_url else None,
-                    age_m, lid
+                    lotiss_match["lat"], lotiss_match["lon"], 60, "LOTISSEMENT_CADASTRE",
+                    f"Lotissement cadastral : {lotiss_match['full_name']} (~150m)", dt_iso, age_m, lid_s
                 ))
+                continue
 
-            logger.info(f"Analyse EXIF réseau de {len(to_process)} photos candidates...")
+            # NIVEAU 7 : Approximation Secteur / Quartier (40-45%)
+            q_name = q or com or "Secteur"
+            if lot_num:
+                updates.append((None, None, 45, "QUARTIER_DEFAULT", f"Lot n° {lot_num} cité (secteur {q_name})", dt_iso, age_m, lid_s))
+            else:
+                updates.append((None, None, 40, "QUARTIER_DEFAULT", f"Approximation centroïde secteur : {q_name}", dt_iso, age_m, lid_s))
 
-            def _fetch_exif(it):
-                url = it["image_url"]
-                meta = self.extract_photo_metadata(url)
-                return it, meta
-
-            with ThreadPoolExecutor(max_workers=8) as executor:
-                futures = [executor.submit(_fetch_exif, it) for it in to_process]
-                for fut in as_completed(futures):
-                    try:
-                        it, meta = fut.result()
-                        lid = it["id"]
-                        dt = meta.get("date_taken")
-                        dt_iso = dt.isoformat() if hasattr(dt, "isoformat") else (str(dt) if dt else None)
-                        age_m = max(0, (now.year - dt.year) * 12 + (now.month - dt.month)) if dt else None
-                        if meta.get("lat") and meta.get("lon"):
-                            com_clean = str(it.get("commune") or "").upper().replace("-", "_").replace(" ", "_")
-                            COMMUNE_BOUNDS = {
-                                "NOUMEA": {"lat_min": -22.3120, "lat_max": -22.2169, "lon_min": 166.4050, "lon_max": 166.5062},
-                                "DUMBEA": {"lat_min": -22.2274, "lat_max": -22.0799, "lon_min": 166.3918, "lon_max": 166.5931},
-                                "MONT_DORE": {"lat_min": -22.4673, "lat_max": -22.1486, "lon_min": 166.4802, "lon_max": 166.9733},
-                                "PAITA": {"lat_min": -22.2436, "lat_max": -21.9438, "lon_min": 166.0812, "lon_max": 166.4217},
-                            }
-                            is_valid_exif = True
-                            if com_clean in COMMUNE_BOUNDS:
-                                b = COMMUNE_BOUNDS[com_clean]
-                                if not (b["lat_min"] <= meta["lat"] <= b["lat_max"] and b["lon_min"] <= meta["lon"] <= b["lon_max"]):
-                                    is_valid_exif = False
-                            elif com_clean == "AUTRE":
-                                if -22.48 <= meta["lat"] <= -22.05 and 166.05 <= meta["lon"] <= 167.00:
-                                    is_valid_exif = False
-
-                            if is_valid_exif:
-                                cam = f" ({meta['camera']})" if meta.get("camera") else ""
-                                updates.append((
-                                    meta["lat"], meta["lon"], 95, "METRIQUE_GPS",
-                                    f"GPS Photo certifié au mètre{cam}",
-                                    dt_iso, age_m, lid
-                                ))
-                            else:
-                                q_name = it.get("quartier") or it.get("commune") or "Secteur"
-                                updates.append((
-                                    None, None, 40, "QUARTIER_DEFAULT",
-                                    f"Approximation centroïde secteur : {q_name}",
-                                    dt_iso, age_m, lid
-                                ))
-                        else:
-                            q_name = it.get("quartier") or it.get("commune") or "Secteur"
-                            updates.append((
-                                None, None, 40, "QUARTIER_DEFAULT",
-                                f"Approximation centroïde secteur : {q_name}",
-                                dt_iso, age_m, lid
-                            ))
-                    except Exception:
-                        pass
-
-        # 3. Application vectorisée atomique en base DuckDB sous verrou
-        if updates:
-            upd_df = pd.DataFrame(updates, columns=[
-                "lat_precise", "lon_precise", "precision_score", "precision_level",
-                "precision_detail", "photo_date_taken", "photo_age_months", "id"
-            ])
-            with _DB_LOCK, db.get_connection(read_only=False) as con:
+        # Application atomique DuckDB (mises à jour annonces + persistance des caches rues/EXIF)
+        with _DB_LOCK, db.get_connection(read_only=False) as con:
+            if new_street_cache_rows:
+                st_df = pd.DataFrame(new_street_cache_rows, columns=["query_key", "lat", "lon", "display_name", "checked_at"])
+                con.register("st_cache_df", st_df)
+                con.execute("""
+                    INSERT INTO geo_street_cache BY NAME
+                    SELECT * FROM st_cache_df
+                    ON CONFLICT (query_key) DO UPDATE SET
+                        lat = EXCLUDED.lat, lon = EXCLUDED.lon,
+                        display_name = EXCLUDED.display_name, checked_at = EXCLUDED.checked_at
+                """)
+            if new_exif_cache_rows:
+                ex_df = pd.DataFrame(new_exif_cache_rows, columns=["photo_url", "lat", "lon", "date_taken", "camera", "checked_at"])
+                con.register("ex_cache_df", ex_df)
+                con.execute("""
+                    INSERT INTO photo_exif_cache BY NAME
+                    SELECT * FROM ex_cache_df
+                    ON CONFLICT (photo_url) DO UPDATE SET
+                        lat = EXCLUDED.lat, lon = EXCLUDED.lon,
+                        date_taken = EXCLUDED.date_taken, camera = EXCLUDED.camera, checked_at = EXCLUDED.checked_at
+                """)
+            if updates:
+                upd_df = pd.DataFrame(updates, columns=[
+                    "lat_precise", "lon_precise", "precision_score", "precision_level",
+                    "precision_detail", "photo_date_taken", "photo_age_months", "id"
+                ])
                 con.register("geo_upd_df", upd_df)
                 con.execute("""
                     UPDATE listings AS l
@@ -732,12 +1067,19 @@ class GeoPrecisionEnricher:
                     FROM geo_upd_df AS u
                     WHERE l.id = u.id;
                 """)
-            logger.info(f"Mise à jour DuckDB terminée : {len(updates)} annonces enrichies.")
 
-        return {
+        res = {
             "total_listings": len(rows),
             "updated_count": len(updates),
-            "refil_count": sum(1 for u in updates if u[3] == "IMMEUBLE_REFIL"),
             "exif_gps_count": sum(1 for u in updates if u[3] == "METRIQUE_GPS"),
+            "refil_count": sum(1 for u in updates if u[3] == "IMMEUBLE_REFIL"),
+            "portal_gps_count": sum(1 for u in updates if u[3] == "GPS_PORTAIL"),
+            "street_geocoded_count": sum(1 for u in updates if u[3] == "RUE_GEOCODEE"),
             "lot_count": sum(1 for u in updates if u[3] == "LOT_CADASTRE"),
+            "lotissement_count": sum(1 for u in updates if u[3] == "LOTISSEMENT_CADASTRE"),
+            "quartier_default_count": sum(1 for u in updates if u[3] == "QUARTIER_DEFAULT"),
+            "new_streets_cached": len(new_street_cache_rows),
+            "new_exif_cached": len(new_exif_cache_rows),
         }
+        logger.info(f"Enrichissement haute précision v2 terminé : {res}")
+        return res

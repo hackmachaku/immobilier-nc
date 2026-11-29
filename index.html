@@ -64,6 +64,37 @@
     .leaflet-container {
       font-family: inherit !important;
     }
+    /* Style haute lisibilité des clusters et marqueurs divIcon (100% compatible MarkerCluster + spiderfy) */
+    .immo-div-marker {
+      background: transparent !important;
+      border: none !important;
+    }
+    .immo-map-dot {
+      border-radius: 9999px;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+      transition: transform 0.12s ease;
+    }
+    .immo-map-dot:hover {
+      transform: scale(1.35);
+    }
+    .marker-cluster-small, .marker-cluster-medium, .marker-cluster-large {
+      background-color: rgba(14, 165, 233, 0.35) !important;
+    }
+    .marker-cluster-small div, .marker-cluster-medium div, .marker-cluster-large div {
+      background-color: rgba(2, 132, 199, 0.92) !important;
+      color: #ffffff !important;
+      font-weight: 800 !important;
+      font-size: 12px !important;
+      border: 2px solid rgba(255, 255, 255, 0.85) !important;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45) !important;
+    }
+    .marker-cluster-large {
+      background-color: rgba(245, 158, 11, 0.35) !important;
+    }
+    .marker-cluster-large div {
+      background-color: rgba(217, 119, 6, 0.94) !important;
+    }
+    }
     /* Sélecteur de fonds de carte Leaflet personnalisé Dark Mode */
     .leaflet-control-layers {
       background: #151f38 !important;
@@ -1267,6 +1298,28 @@
             </button>
           </div>
 
+        </div>
+
+        <!-- BANDEAU FILTRE PRÉCISION GPS & ALERTE FILTRES ACTIFS -->
+        <div class="pt-3 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[11px] font-bold text-slate-400">🎯 Précision GPS :</span>
+            <button onclick="setMapPrecisionMin(0)" id="btnMapPrec0" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-sky-500/25 text-sky-200 border border-sky-400/50 transition-all cursor-pointer">
+              Toutes (<span id="mapBadgePrec0">0</span>)
+            </button>
+            <button onclick="setMapPrecisionMin(60)" id="btnMapPrec60" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 text-slate-300 hover:text-white border border-slate-700 transition-all cursor-pointer" title="Afficher uniquement les biens localisés précisément (Lotissement 60%, GPS Portail 65-75%, Lot 70%, Rue OSM 72%, REFIL 85%, EXIF 95%)">
+              📍 Précises ≥ 60% (<span id="mapBadgePrec60">0</span>)
+            </button>
+            <button onclick="setMapPrecisionMin(70)" id="btnMapPrec70" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 text-slate-300 hover:text-white border border-slate-700 transition-all cursor-pointer" title="Afficher uniquement les biens haute certitude (Lot Cadastre 70%, Rue 72%, REFIL 85%, EXIF 95%)">
+              ✅ Haute Certitude ≥ 70% (<span id="mapBadgePrec70">0</span>)
+            </button>
+          </div>
+          <div id="mapActiveFilterBanner" class="hidden flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-200 text-[11px] font-semibold">
+            <span id="mapActiveFilterText">⚠️ Filtres actifs depuis l'onglet Veille</span>
+            <button onclick="resetAllFiltersFromMap()" class="px-2 py-0.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-[10.5px] cursor-pointer">
+              🔄 Tout afficher
+            </button>
+          </div>
         </div>
 
         <!-- LEGENDE DYNAMIQUE -->
@@ -5643,6 +5696,43 @@
       showNotificationToast('🏛️ Parcelle Délimitée', `Contour officiel tracé avec succès !\n${lotLabel}${surfLabel}`, 'success', 5000);
     }
 
+    let currentMapPrecisionMin = 0;
+
+    function setMapPrecisionMin(minScore) {
+      currentMapPrecisionMin = Number(minScore) || 0;
+      [0, 60, 70].forEach(v => {
+        const b = document.getElementById('btnMapPrec' + v);
+        if (!b) return;
+        if (v === currentMapPrecisionMin) {
+          b.className = 'px-2.5 py-1 rounded-lg text-[11px] font-bold bg-sky-500/25 text-sky-200 border border-sky-400/50 transition-all cursor-pointer';
+        } else {
+          b.className = 'px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 text-slate-300 hover:text-white border border-slate-700 transition-all cursor-pointer';
+        }
+      });
+      renderMapMarkers();
+    }
+
+    function resetAllFiltersFromMap() {
+      currentMapMode = 'all';
+      currentMapPrecisionMin = 0;
+      if (typeof resetFilters === 'function') {
+        resetFilters();
+      } else {
+        const sIn = document.getElementById('searchInput');
+        if (sIn) sIn.value = '';
+        const tSel = document.getElementById('transactionFilter');
+        if (tSel) tSel.value = 'all';
+        const cSel = document.getElementById('communeFilter');
+        if (cSel) cSel.value = 'all';
+        const rSel = document.getElementById('roomTypeFilter');
+        if (rSel) rSel.value = 'all';
+        if (typeof filterListings === 'function') filterListings();
+      }
+      setMapPrecisionMin(0);
+      if (typeof setMapFilterMode === 'function') setMapFilterMode('all');
+      renderMapMarkers(true);
+    }
+
     function renderMapMarkers(clearPolygon = false) {
       if (!leafletMapInstance || !mapMarkersGroup) return;
 
@@ -5652,23 +5742,42 @@
       mapMarkersGroup.clearLayers();
       mapQuartiersGroup.clearLayers();
 
-      // Synchronisation avec les filtres actifs de l'onglet Veille (si des filtres sont appliqués)
-      const allItems = (Array.isArray(currentFilteredListings) && currentFilteredListings.length < (listingsData || []).length)
-        ? currentFilteredListings
-        : (listingsData || []);
+      // Synchronisation avec les filtres actifs de l'onglet Veille + bandeau explicite si réduit
+      const totalCatalogCount = (listingsData || []).length;
+      const isVeilleFiltered = Array.isArray(currentFilteredListings) && currentFilteredListings.length < totalCatalogCount && totalCatalogCount > 0;
+      const allItems = isVeilleFiltered ? currentFilteredListings : (listingsData || []);
+      const filterBanner = document.getElementById('mapActiveFilterBanner');
+      const filterText = document.getElementById('mapActiveFilterText');
+      if (filterBanner && filterText) {
+        if (isVeilleFiltered && (totalCatalogCount - allItems.length) > 160) {
+          filterBanner.classList.remove('hidden');
+          filterText.textContent = `⚠️ Filtres actifs (onglet Veille) : ${allItems.length.toLocaleString('fr-FR')} / ${totalCatalogCount.toLocaleString('fr-FR')} annonces`;
+        } else {
+          filterBanner.classList.add('hidden');
+        }
+      }
+
       const totalCount = allItems.length;
       const ventesCount = allItems.filter(x => !x.isLocation && x.transactionType !== 'LOCATION').length;
       const locCount = allItems.filter(x => x.isLocation || x.transactionType === 'LOCATION').length;
       const dropsCount = allItems.filter(x => x.status === 'price_drop' || (x.initialPrice > 0 && x.currentPrice < x.initialPrice)).length;
+      const prec60Count = allItems.filter(x => Number(x.precisionScore || 40) >= 60).length;
+      const prec70Count = allItems.filter(x => Number(x.precisionScore || 40) >= 70).length;
 
       const bAll = document.getElementById('mapBadgeAll');
       const bVente = document.getElementById('mapBadgeVente');
       const bLoc = document.getElementById('mapBadgeLoc');
       const bDrops = document.getElementById('mapBadgeDrops');
+      const bP0 = document.getElementById('mapBadgePrec0');
+      const bP60 = document.getElementById('mapBadgePrec60');
+      const bP70 = document.getElementById('mapBadgePrec70');
       if (bAll) bAll.textContent = totalCount;
       if (bVente) bVente.textContent = ventesCount;
       if (bLoc) bLoc.textContent = locCount;
       if (bDrops) bDrops.textContent = dropsCount;
+      if (bP0) bP0.textContent = totalCount;
+      if (bP60) bP60.textContent = prec60Count;
+      if (bP70) bP70.textContent = prec70Count;
 
       let filtered = allItems;
       if (currentMapMode === 'vente') {
@@ -5678,8 +5787,12 @@
       } else if (currentMapMode === 'drops') {
         filtered = allItems.filter(x => x.status === 'price_drop' || (x.initialPrice > 0 && x.currentPrice < x.initialPrice));
       }
+      if (currentMapPrecisionMin > 0) {
+        filtered = filtered.filter(x => Number(x.precisionScore || 40) >= currentMapPrecisionMin);
+      }
 
       const withCoords = filtered.filter(x => typeof x.lat === 'number' && typeof x.lon === 'number' && !isNaN(x.lat) && !isNaN(x.lon));
+      const markersBatch = [];
 
       withCoords.forEach(item => {
         const isLoc = Boolean(item.isLocation || item.transactionType === 'LOCATION');
@@ -5791,19 +5904,31 @@
           </div>
         `;
 
-        const isHighPrecision = Boolean(item.precisionScore && item.precisionScore >= 80);
-        const marker = L.circleMarker([item.lat, item.lon], {
-          radius: isLoc ? (isHighPrecision ? 7.5 : 6.5) : (isHighPrecision ? 8.5 : 7.5),
-          fillColor: markerColor,
-          color: isHighPrecision ? '#10b981' : '#ffffff',
-          weight: isHighPrecision ? 2.5 : 1.5,
-          opacity: 0.95,
-          fillOpacity: 0.85
+        const pScore = Number(item.precisionScore || 40);
+        const isHighPrecision = pScore >= 70;
+        const isMedPrecision = pScore >= 60 && pScore < 70;
+        const dotSize = isLoc ? (isHighPrecision ? 15 : 13) : (isHighPrecision ? 17 : 14);
+        const borderCol = isHighPrecision ? '#10b981' : (isMedPrecision ? '#38bdf8' : '#ffffff');
+        const borderW = isHighPrecision ? 2.5 : 1.5;
+
+        const marker = L.marker([item.lat, item.lon], {
+          icon: L.divIcon({
+            className: 'immo-div-marker',
+            html: `<div class="immo-map-dot" style="width:${dotSize}px;height:${dotSize}px;background:${markerColor};border:${borderW}px solid ${borderCol};opacity:0.94;"></div>`,
+            iconSize: [dotSize, dotSize],
+            iconAnchor: [dotSize / 2, dotSize / 2]
+          })
         });
 
         marker.bindPopup(popupHtml, { maxWidth: 280, className: 'custom-immo-popup' });
-        marker.addTo(mapMarkersGroup);
+        markersBatch.push(marker);
       });
+
+      if (typeof mapMarkersGroup.addLayers === 'function') {
+        mapMarkersGroup.addLayers(markersBatch);
+      } else {
+        markersBatch.forEach(m => m.addTo(mapMarkersGroup));
+      }
 
 
       if (showMapQuartiers && typeof quartiersData !== 'undefined') {

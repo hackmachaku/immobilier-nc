@@ -86,6 +86,26 @@ class PropertyDatabase:
             ALTER TABLE listings ADD COLUMN IF NOT EXISTS complementary_details_json VARCHAR;
             ALTER TABLE listings ADD COLUMN IF NOT EXISTS direct_negotiator VARCHAR;
             ALTER TABLE listings ADD COLUMN IF NOT EXISTS direct_phone VARCHAR;
+            ALTER TABLE listings ADD COLUMN IF NOT EXISTS source_lat DOUBLE;
+            ALTER TABLE listings ADD COLUMN IF NOT EXISTS source_lon DOUBLE;
+            ALTER TABLE listings ADD COLUMN IF NOT EXISTS source_location_exact BOOLEAN;
+
+            -- Caches persistants de géocodage (rues OSM/Nominatim & EXIF photos)
+            CREATE TABLE IF NOT EXISTS geo_street_cache (
+                query_key VARCHAR PRIMARY KEY,
+                lat DOUBLE,
+                lon DOUBLE,
+                display_name VARCHAR,
+                checked_at TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS photo_exif_cache (
+                photo_url VARCHAR PRIMARY KEY,
+                lat DOUBLE,
+                lon DOUBLE,
+                date_taken VARCHAR,
+                camera VARCHAR,
+                checked_at TIMESTAMP
+            );
 
             -- Table dédiée à l'historique complet des variations de prix
             CREATE TABLE IF NOT EXISTS listing_price_history (
@@ -197,6 +217,9 @@ class PropertyDatabase:
                 "complementary_details_json": getattr(l, "complementary_details_json", None),
                 "direct_negotiator": getattr(l, "direct_negotiator", None),
                 "direct_phone": getattr(l, "direct_phone", None),
+                "source_lat": getattr(l, "source_lat", None),
+                "source_lon": getattr(l, "source_lon", None),
+                "source_location_exact": getattr(l, "source_location_exact", None),
             })
 
         df = pd.DataFrame(records).drop_duplicates(subset=["id"], keep="last")
@@ -308,7 +331,10 @@ class PropertyDatabase:
                 parking_detail = COALESCE(EXCLUDED.parking_detail, listings.parking_detail),
                 complementary_details_json = COALESCE(EXCLUDED.complementary_details_json, listings.complementary_details_json),
                 direct_negotiator = COALESCE(EXCLUDED.direct_negotiator, listings.direct_negotiator),
-                direct_phone = COALESCE(EXCLUDED.direct_phone, listings.direct_phone);
+                direct_phone = COALESCE(EXCLUDED.direct_phone, listings.direct_phone),
+                source_lat = COALESCE(EXCLUDED.source_lat, listings.source_lat),
+                source_lon = COALESCE(EXCLUDED.source_lon, listings.source_lon),
+                source_location_exact = COALESCE(EXCLUDED.source_location_exact, listings.source_location_exact);
             """)
 
     def mark_listings_inactive(self, listing_ids: List[str]) -> int:

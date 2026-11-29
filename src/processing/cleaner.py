@@ -905,4 +905,7 @@ class ListingCleaner:
             complementary_details_json=comp_details_json,
             direct_negotiator=direct_negotiator,
             direct_phone=direct_phone,
+            source_lat=getattr(raw, "source_lat", None),
+            source_lon=getattr(raw, "source_lon", None),
+            source_location_exact=getattr(raw, "source_location_exact", None),
         )

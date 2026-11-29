@@ -597,6 +597,17 @@ class LiveNCScraper:
             contact_suffix = f" ({', '.join(contact_bits)})" if contact_bits else ""
             desc = f"Annonce {title} à {loc_str}. Contact: {partenaire_txt}{contact_suffix}."
 
+            # Coordonnées GPS natives fournies par le portail ImmoNC (si présentes dans le flux cartographique)
+            src_lat, src_lon, src_exact = None, None, None
+            try:
+                raw_lat = float(item.get("map_latitude") or 0)
+                raw_lon = float(item.get("map_longitude") or 0)
+                if -23.10 <= raw_lat <= -19.50 and 163.50 <= raw_lon <= 168.50:
+                    src_lat, src_lon = round(raw_lat, 6), round(raw_lon, 6)
+                    src_exact = str(item.get("is_location_exact") or "0") == "1"
+            except (ValueError, TypeError):
+                pass
+
             return RawListing(
                 source="immonc",
                 source_id=item_id,
@@ -612,6 +623,9 @@ class LiveNCScraper:
                 agency_name=agency,
                 image_url=photo_url,
                 images_json=json.dumps([photo_url]) if photo_url else None,
+                source_lat=src_lat,
+                source_lon=src_lon,
+                source_location_exact=src_exact,
                 extracted_at=datetime.now(timezone.utc),
             )
         except Exception as e:

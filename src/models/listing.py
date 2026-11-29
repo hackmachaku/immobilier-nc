@@ -52,6 +52,9 @@ class RawListing(BaseModel):
     complementary_details: Optional[Dict[str, Any]] = None
     direct_negotiator: Optional[str] = None
     direct_phone: Optional[str] = None
+    source_lat: Optional[float] = None
+    source_lon: Optional[float] = None
+    source_location_exact: Optional[bool] = None
     published_at: Optional[datetime] = None
     created_at_declared: Optional[datetime] = None
     extracted_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
@@ -115,6 +118,9 @@ class CleanedListing(BaseModel):
     is_active: bool = True
 
     # Géolocalisation haute précision & Datation photos
+    source_lat: Optional[float] = None
+    source_lon: Optional[float] = None
+    source_location_exact: Optional[bool] = None
     lat_precise: Optional[float] = None
     lon_precise: Optional[float] = None
     precision_score: Optional[int] = None

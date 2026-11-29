@@ -543,13 +543,16 @@ def run_post_import_control(
     # 1. Assainissement déterministe
     san_stats = sanitize_duckdb_active_listings(database, listing_ids=listing_ids)
 
-    # 2. Enrichissement géolocalisation REFIL / Cadastre (hors mode unitaire rapide)
+    # 2. Enrichissement géolocalisation haute précision v2 (7 niveaux avec caches persistants DuckDB)
     geo_stats = None
     if run_geo:
         try:
             from src.analysis.geo_precision_enricher import GeoPrecisionEnricher
             geo_stats = GeoPrecisionEnricher().enrich_database_table(
-                db_path=database.db_path, max_exif_downloads=0
+                db_path=database.db_path,
+                max_exif_downloads=40,
+                geocode_streets=True,
+                max_street_geocodes=30,
             )
         except Exception as exc:
             logger.warning(f"Post-import GeoPrecision ignoré : {exc}")

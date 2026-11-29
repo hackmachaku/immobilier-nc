@@ -1232,7 +1232,7 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                 prec_score = safe_int(row.get("precision_score"), 40)
                 prec_level = safe_str(row.get("precision_level"), "QUARTIER_DEFAULT")
                 prec_detail = safe_str(row.get("precision_detail"), f"Approximation secteur {quartier}")
-                if bounds_invalidated or (lat_p is None and prec_level in ("METRIQUE_GPS", "IMMEUBLE_REFIL", "LOT_CADASTRE")):
+                if bounds_invalidated or (lat_p is None and prec_level in ("METRIQUE_GPS", "IMMEUBLE_REFIL", "LOT_CADASTRE", "GPS_PORTAIL", "RUE_GEOCODEE", "LOTISSEMENT_CADASTRE")):
                     prec_score = 40
                     prec_level = "QUARTIER_DEFAULT"
                     prec_detail = f"Approximation secteur {quartier}"
@@ -1241,14 +1241,26 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                     prec_badge = "🟢 95% GPS Photo"
                     prec_badge_class = "border-emerald-500/40 text-emerald-400 bg-emerald-950/40"
                     prec_dot = "bg-emerald-400"
-                elif prec_score >= 80 or prec_level == "IMMEUBLE_REFIL":
+                elif prec_level == "IMMEUBLE_REFIL" or prec_score >= 80:
                     prec_badge = f"🔵 {prec_score}% Immeuble REFIL"
                     prec_badge_class = "border-blue-500/40 text-blue-400 bg-blue-950/40"
                     prec_dot = "bg-blue-400"
-                elif prec_score >= 65 or prec_level == "LOT_CADASTRE":
+                elif prec_level == "RUE_GEOCODEE":
+                    prec_badge = f"🛣️ {prec_score}% Rue Géocodée"
+                    prec_badge_class = "border-sky-500/40 text-sky-300 bg-sky-950/40"
+                    prec_dot = "bg-sky-400"
+                elif prec_level == "GPS_PORTAIL":
+                    prec_badge = f"🗺️ {prec_score}% GPS Portail"
+                    prec_badge_class = "border-cyan-500/40 text-cyan-300 bg-cyan-950/40"
+                    prec_dot = "bg-cyan-400"
+                elif prec_level == "LOT_CADASTRE" or prec_score >= 70:
                     prec_badge = f"🟣 {prec_score}% Lot Cadastre"
                     prec_badge_class = "border-purple-500/40 text-purple-400 bg-purple-950/40"
                     prec_dot = "bg-purple-400"
+                elif prec_level == "LOTISSEMENT_CADASTRE" or prec_score >= 60:
+                    prec_badge = f"🏘️ {prec_score}% Lotissement"
+                    prec_badge_class = "border-indigo-500/40 text-indigo-300 bg-indigo-950/40"
+                    prec_dot = "bg-indigo-400"
                 else:
                     prec_badge = f"⚪ {prec_score}% Secteur Quartier"
                     prec_badge_class = "border-slate-600/40 text-slate-300 bg-slate-800/40"
