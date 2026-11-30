@@ -83,8 +83,8 @@ def test_valuation_dumbea_koutio_f2(engine):
     )
     res = engine.evaluate(req)
 
-    # Appartement F2 Koutio typique ~ 12M à 16M F CFP
-    assert 12_000_000 <= res.valeur_centrale_xpf <= 18_000_000
+    # Appartement F2 Koutio recalibré post-2024 (~10.5M à 16M F CFP)
+    assert 10_500_000 <= res.valeur_centrale_xpf <= 16_000_000
     assert res.rendement_locatif_brut_pct >= 6.0
 
 

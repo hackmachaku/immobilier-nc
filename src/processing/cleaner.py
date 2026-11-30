@@ -126,18 +126,23 @@ def parse_terrain_surface_m2(text: str) -> Optional[float]:
 
 
 def is_out_of_scope_listing(title: str, description: str, url: str = "") -> bool:
-    """Détecte les annonces hors périmètre (recherches, mobilier seul, biens hors Nouvelle-Calédonie)."""
+    """Détecte les annonces hors périmètre (recherches, mobilier seul, biens hors Nouvelle-Calédonie / étranger)."""
     t_norm = normalize_text(title or "")
     d_norm = normalize_text(description or "")
-    # 1. Annonces de recherche ("RECHERCHE PETIT LOCAL", "Cherche appartement")
-    if re.match(r"^(?:recherche|cherche)\b", t_norm) or re.search(r"\brecherche\s+(?:petit\s+)?(?:local|appartement|maison|villa|terrain|studio|f[1-6]|colocataire|location)\b", d_norm[:120]):
+    # 1. Annonces de recherche ("RECHERCHE PETIT LOCAL", "Cherche appartement", "Je recherche un F3")
+    if re.match(r"^(?:je\s+)?(?:recherche|cherche)\b", t_norm) or re.search(
+        r"\b(?:je\s+|nous\s+|couple\s+|famille\s+)?recherch(?:e|ons)\s+(?:activement\s+)?(?:un\s+|une\s+)?(?:petit\s+)?(?:local|appartement|maison|villa|terrain|studio|f[1-6]|colocataire|location|logement|bien)\b",
+        f"{t_norm} {d_norm[:180]}",
+    ):
         return True
     # 2. Objets/mobilier non immobiliers ("Vendre table de séjour")
     if re.search(r"\b(?:table\s+de\s+sejour|canape\s+a\s+vendre|vendre\s+(?:une\s+)?table|meuble\s+tv|electromenager)\b", t_norm):
         return True
-    # 3. Biens hors Nouvelle-Calédonie (Canada/Québec/France métropolitaine sans mention NC)
-    if re.search(r"\b(?:montreal|quebec|canada|paris\s+\d+e|lyon\s+\d+e|marseille|bordeaux|toulouse|metropole)\b", f"{t_norm} {d_norm[:250]}"):
-        if not re.search(r"\b(?:noumea|dumbea|paita|mont\s+dore|bourail|kone|koumac|caledonie|nc)\b", f"{t_norm} {d_norm[:250]}"):
+    # 3. Biens explicitement hors Nouvelle-Calédonie (International, USA, France métropolitaine, Polynésie, Portugal...)
+    if re.search(r"\b(?:a\s+international|international\s+(?:usa|france|espagne|portugal|suisse)|polynesie\s+francaise|tahiti|papeete|tipaerui|mollans\s+sur\s+ouveze|este\s+apartamento|em\s+zona\s+muito\s+tranquila|dois\s+elevadores)\b", f"{t_norm} {d_norm[:400]}"):
+        return True
+    if re.search(r"\b(?:montreal|quebec|canada|paris\s+\d+e|lyon\s+\d+e|marseille|bordeaux|toulouse|metropole|drome\s+provencale)\b", f"{t_norm} {d_norm[:300]}"):
+        if not re.search(r"\b(?:noumea|dumbea|paita|mont\s+dore|bourail|kone|koumac|caledonie|nc)\b", f"{t_norm} {d_norm[:300]}"):
             return True
     return False
 

@@ -16,8 +16,16 @@ NC_LAT_MIN, NC_LAT_MAX = -23.10, -19.50
 NC_LON_MIN, NC_LON_MAX = 163.50, 168.50
 
 _SEASONAL_RE = re.compile(r"\b(?:/\s*nuit|par\s+nuit|la\s+nuit|/\s*semaine|par\s+semaine|location\s+saisonni[eè]re)\b", re.IGNORECASE)
-_OUT_OF_SCOPE_TITLE_RE = re.compile(r"^\s*(?:recherche|cherche)\b|\btable\s+de\s+s[eé]jour\b", re.IGNORECASE)
-_OUT_OF_NC_RE = re.compile(r"\b(?:montr[eé]al|qu[eé]bec|canada|paris\s+\d+e|m[eé]tropole)\b", re.IGNORECASE)
+_OUT_OF_SCOPE_TITLE_RE = re.compile(r"^\s*(?:je\s+)?(?:recherche|cherche)\b|\btable\s+de\s+s[eé]jour\b", re.IGNORECASE)
+_OUT_OF_SCOPE_DESC_RE = re.compile(
+    r"\b(?:je\s+|nous\s+|couple\s+|famille\s+)?recherch(?:e|ons)\s+(?:activement\s+)?(?:un\s+|une\s+)?(?:petit\s+)?(?:local|appartement|maison|villa|terrain|studio|f[1-6]|colocataire|location|logement|bien)\b",
+    re.IGNORECASE,
+)
+_OUT_OF_NC_STRICT_RE = re.compile(
+    r"\b(?:[àa]\s+international\b|international\s*\((?:usa|france|espagne|portugal)\)|polyn[eé]sie\s+fran[çc]aise|tahiti|papeete|tipaerui|mollans[- ]sur[- ]ouv[eè]ze|este\s+apartamento|em\s+zona\s+muito\s+tranquila|dois\s+elevadores)\b",
+    re.IGNORECASE,
+)
+_OUT_OF_NC_RE = re.compile(r"\b(?:montr[eé]al|qu[eé]bec|canada|paris\s+\d+e|m[eé]tropole|dr[ôo]me)\b", re.IGNORECASE)
 _CP1252_RE = re.compile(r"[\x80-\x9f]")
 
 
@@ -49,9 +57,12 @@ def evaluate_listing_quality(item: Dict[str, Any]) -> Dict[str, Any]:
     contacts = item.get("directContacts") or []
 
     # --- CONTROLES P0 QUARANTAINE ---
-    if _OUT_OF_SCOPE_TITLE_RE.search(title):
+    if _OUT_OF_SCOPE_TITLE_RE.search(title) or _OUT_OF_SCOPE_DESC_RE.search(f"{title} {desc[:180]}"):
         quarantine_reasons.append("HORS_PERIMETRE_RECHERCHE_OU_OBJET")
-    if _OUT_OF_NC_RE.search(f"{title} {desc[:250]}") and not re.search(r"\b(?:noum[eé]a|dumb[eé]a|pa[iï]ta|mont[- ]dore|cal[eé]donie|bourail|kon[eé])\b", f"{title} {desc[:250]}", re.I):
+    if _OUT_OF_NC_STRICT_RE.search(f"{title} {desc[:400]}") or (
+        _OUT_OF_NC_RE.search(f"{title} {desc[:250]}")
+        and not re.search(r"\b(?:noum[eé]a|dumb[eé]a|pa[iï]ta|mont[- ]dore|cal[eé]donie|bourail|kon[eé])\b", f"{title} {desc[:250]}", re.I)
+    ):
         quarantine_reasons.append("HORS_NOUVELLE_CALEDONIE")
     if lat is not None and lon is not None:
         try:
@@ -65,6 +76,8 @@ def evaluate_listing_quality(item: Dict[str, Any]) -> Dict[str, Any]:
         quarantine_reasons.append("PRIX_VENTE_ABERRANT_BAS")
     elif tx == "LOCATION" and price < 35_000 and _SEASONAL_RE.search(f"{title} {desc[:300]}"):
         quarantine_reasons.append("LOCATION_SAISONNIERE_NUIT_SEMAINE")
+    elif tx == "LOCATION" and price < 15_000 and cat in ("appartement", "maison_villa", "maison_riviere_mer"):
+        quarantine_reasons.append("LOYER_HABITATION_ABERRANT_BAS")
 
     # Aberrations prix/m² critiques (surface partielle ou erreur unité)
     if tx == "VENTE" and cat == "terrain" and surf_t > 0:

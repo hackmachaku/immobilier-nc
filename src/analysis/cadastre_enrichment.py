@@ -100,10 +100,18 @@ def calculate_surface_discrepancy(
         sign = "+" if ecart_pct > 0 else ""
         label = f"ℹ️ Écart mineur ({sign}{ecart_pct}% déclaré vs cadastre)"
         is_conforme = True
+    elif cad > 3.0 * dec:
+        # Parcelle cadastrale beaucoup plus grande : typiquement assiette mère (lotissement / indivision / copropriété horizontale)
+        cad_fmt = f"{cad:,.0f} m²".replace(",", " ")
+        status = "ASSIETTE_FONCIERE"
+        label = f"📐 Assiette foncière globale : {cad_fmt} (peut inclure indivision / copropriété)"
+        is_conforme = True
+        ecart_m2 = None
+        ecart_pct = None
     else:
         status = "ECART_MAJEUR"
         sign = "+" if ecart_pct > 0 else ""
-        label = f"⚠️ Écart significatif ({sign}{ecart_pct}% déclaré vs cadastre)"
+        label = f"📐 Surface parcelle cadastrale différente ({sign}{ecart_pct}% — peut inclure indivision ou lotissement)"
         is_conforme = False
 
     return {
@@ -1151,7 +1159,9 @@ class CadastreSpatialIndex:
             item["cadastreTypologie"] = ctx["typologie"] or (
                 "Terrain / Foncier" if str(item.get("category") or "") == "terrain" else "PRIVE"
             )
-            item["isTerreCoutumiere"] = bool(ctx["isTerreCoutumiere"])
+            # Garde-fou métier NC critique : ne JAMAIS coller le badge 'Terre Coutumière' sur un centroïde indicatif
+            # (imprécis à 150-800 m) ; réservé exclusivement aux parcelles certifiées NIC !
+            item["isTerreCoutumiere"] = False
             item["refilRueCandidates"] = ctx["refilRueCandidates"] or []
 
             # Statut & commentaire honnêtes par palier

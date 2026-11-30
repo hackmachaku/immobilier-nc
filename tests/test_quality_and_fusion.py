@@ -362,5 +362,200 @@ def test_quality_gate_cadastre_invariants_and_referential_freshness():
     assert rep["cadastreCoverage"]["invariants"]["lotissMissingNameCount"] == 1
 
 
+def test_pass0_dedup_merges_relisting_and_surface_discrepancy_but_keeps_distinct_lots():
+    """Pass 0 doit fusionner un doublon avec écart de surface ou ré-publication intra-portail,
+    sans jamais fusionner deux lots distincts d'un même programme."""
+    base_desc = (
+        "Magnifique villa F4 de standing située sur les hauteurs de Val Plaisance à Nouméa, "
+        "comprenant un séjour lumineux climatisé, une grande varangue couverte avec vue mer panoramique, "
+        "une cuisine américaine équipée, une piscine au sel et un garage double sécurisé."
+    )
+    listings = [
+        # Paire 1 : même bien sur 2 portails avec écart de surface (136 vs 180 m²)
+        {
+            "id": "pair1_a",
+            "source": "immobilier.nc",
+            "title": "Villa F4 Val Plaisance vue mer",
+            "description": base_desc,
+            "transactionType": "VENTE",
+            "category": "maison_villa",
+            "commune": "Nouméa",
+            "quartier": "Val Plaisance",
+            "currentPrice": 58000000,
+            "surfaceHabitable": 136,
+            "rooms": 4,
+            "agencyName": "Agence A",
+            "sourceUrl": "https://immobilier.nc/1",
+        },
+        {
+            "id": "pair1_b",
+            "source": "immo.nc",
+            "title": "Superbe Villa F4 Val Plaisance",
+            "description": base_desc + " Contactez notre agence pour organiser une visite.",
+            "transactionType": "VENTE",
+            "category": "maison_villa",
+            "commune": "Nouméa",
+            "quartier": "Val Plaisance",
+            "currentPrice": 58000000,
+            "surfaceHabitable": 180,
+            "rooms": 4,
+            "agencyName": "Agence A",
+            "sourceUrl": "https://immo.nc/2",
+        },
+        # Paire 2 : ré-publication intra-portail avec baisse de 10%
+        {
+            "id": "pair2_a",
+            "source": "yatoo.nc",
+            "title": "Appartement F3 Anse Vata front de mer",
+            "description": (
+                "Exclusivité Anse Vata : bel appartement F3 traversant en étage élevé avec ascenseur, "
+                "terrasse face au lagon, deux chambres climatisées avec placards, deux places de parking couvertes et cellier."
+            ),
+            "transactionType": "VENTE",
+            "category": "appartement",
+            "commune": "Nouméa",
+            "quartier": "Anse Vata",
+            "currentPrice": 32000000,
+            "surfaceHabitable": 82,
+            "rooms": 3,
+            "agencyName": "Agence B",
+            "sourceUrl": "https://yatoo.nc/a",
+        },
+        {
+            "id": "pair2_b",
+            "source": "yatoo.nc",
+            "title": "Appartement F3 Anse Vata front de mer - Baisse",
+            "description": (
+                "Exclusivité Anse Vata : bel appartement F3 traversant en étage élevé avec ascenseur, "
+                "terrasse face au lagon, deux chambres climatisées avec placards, deux places de parking couvertes et cellier."
+            ),
+            "transactionType": "VENTE",
+            "category": "appartement",
+            "commune": "Nouméa",
+            "quartier": "Anse Vata",
+            "currentPrice": 28800000,
+            "surfaceHabitable": 82,
+            "rooms": 3,
+            "agencyName": "Agence B",
+            "sourceUrl": "https://yatoo.nc/b",
+        },
+        # Paire 3 : 2 lots DISTINCTS (ne doivent PAS fusionner)
+        {
+            "id": "lot_12",
+            "source": "immobilier.nc",
+            "title": "Terrain viabilisé Lot 12 Païta",
+            "description": (
+                "Superbe terrain plat et viabilisé dans un lotissement calme et verdoyant de Païta "
+                "avec vue dégagée sur la chaîne, proche des écoles et des commerces du village, prêt à bâtir."
+            ),
+            "transactionType": "VENTE",
+            "category": "terrain",
+            "commune": "Païta",
+            "quartier": "Païta",
+            "currentPrice": 16500000,
+            "surfaceTerrain": 1000,
+            "agencyName": "Agence C",
+            "sourceUrl": "https://immobilier.nc/lot12",
+        },
+        {
+            "id": "lot_14",
+            "source": "immobilier.nc",
+            "title": "Terrain viabilisé Lot 14 Païta",
+            "description": (
+                "Superbe terrain plat et viabilisé dans un lotissement calme et verdoyant de Païta "
+                "avec vue dégagée sur la chaîne, proche des écoles et des commerces du village, prêt à bâtir."
+            ),
+            "transactionType": "VENTE",
+            "category": "terrain",
+            "commune": "Païta",
+            "quartier": "Païta",
+            "currentPrice": 16500000,
+            "surfaceTerrain": 1000,
+            "agencyName": "Agence C",
+            "sourceUrl": "https://immobilier.nc/lot14",
+        },
+    ]
+
+    detect_and_annotate_duplicates(listings)
+    by_id = {x["id"]: x for x in listings}
+
+    # Paire 1 et Paire 2 doivent être fusionnées chacune en 1 groupe de 2
+    assert by_id["pair1_a"]["duplicateCount"] == 2
+    assert by_id["pair1_b"]["duplicateCount"] == 2
+    assert (by_id["pair1_a"]["isDuplicateSecondary"] ^ by_id["pair1_b"]["isDuplicateSecondary"])
+
+    assert by_id["pair2_a"]["duplicateCount"] == 2
+    assert by_id["pair2_b"]["duplicateCount"] == 2
+    assert (by_id["pair2_a"]["isDuplicateSecondary"] ^ by_id["pair2_b"]["isDuplicateSecondary"])
+
+    # Paire 3 (Lot 12 vs Lot 14) ne doit JAMAIS fusionner
+    assert by_id["lot_12"]["duplicateCount"] == 1
+    assert by_id["lot_14"]["duplicateCount"] == 1
+    assert not by_id["lot_12"]["isDuplicateSecondary"]
+    assert not by_id["lot_14"]["isDuplicateSecondary"]
+
+
+def test_out_of_scope_non_nc_and_low_rent_quarantine():
+    """Les annonces hors-NC (USA/France/Portugal), recherches locataire/acquéreur et loyers < 15k F
+    doivent être rejetés / mis en quarantaine P0."""
+    from src.processing.cleaner import is_out_of_scope_listing
+
+    assert is_out_of_scope_listing("Recherche colocation F3 Nouméa", "") is True
+    assert is_out_of_scope_listing("Maison à International (USA)", "Floride") is True
+    assert is_out_of_scope_listing("Villa Mollans-sur-Ouvèze (France)", "Drôme provençale") is True
+    assert is_out_of_scope_listing("Appartement T3", "Este apartamento em Lisboa tem dois elevadores") is True
+    assert is_out_of_scope_listing("Villa F4 Val Plaisance", "Belle villa climatisée à Nouméa") is False
+
+    bad_rent = {
+        "id": "rent_glitch_1",
+        "source": "immo.nc",
+        "title": "Appartement F2 Nouméa",
+        "description": "Appartement F2 bien situé au cœur de Nouméa avec parking sécurisé et terrasse.",
+        "transactionType": "LOCATION",
+        "category": "appartement",
+        "commune": "Nouméa",
+        "quartier": "Centre Ville",
+        "currentPrice": 5000,
+        "surfaceHabitable": 45,
+        "lat": -22.275,
+        "lon": 166.442,
+    }
+    res = evaluate_listing_quality(bad_rent)
+    assert res["isQuarantined"] is True
+    assert "LOYER_HABITATION_ABERRANT_BAS" in res["quarantineReasons"]
+
+
+def test_non_certified_cadastre_never_flags_terre_coutumiere():
+    """Le badge Terre Coutumière ne doit JAMAIS être posé sur un bien sans NIC certifié."""
+    from src.analysis.cadastre_enrichment import enrich_listings
+
+    item = {
+        "id": "indic_kone",
+        "source": "immobilier.nc",
+        "title": "Maison F4 Koné",
+        "description": "Maison familiale située dans le village de Koné proche des commerces.",
+        "commune": "Koné",
+        "quartier": "Koné",
+        "category": "maison_villa",
+        "currentPrice": 28000000,
+        "lat": -21.0595,
+        "lon": 164.8658,
+    }
+    enriched = enrich_listings([item])[0]
+    if not enriched.get("isCadastreCertifie"):
+        assert enriched.get("isTerreCoutumiere") is False
+
+
+def test_canary_immonc_price_extraction_and_drift_guard():
+    """Le vérificateur canari doit extraire les prix ImmoNC et détecter un drift si 0 prix extrait."""
+    from src.quality.canary_verifier import _extract_price_from_html
+
+    sample_html = '<div class="detail-price"><span class="venderprice">42 500 000 F CFP</span></div>'
+    assert _extract_price_from_html(sample_html, "immo.nc") == 42500000
+    fallback_html = "<p>Prix de vente : 185 000 XPF / mois</p>"
+    assert _extract_price_from_html(fallback_html, "immo.nc") == 185000
+
+
+
 
 

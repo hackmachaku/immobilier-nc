@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1329'/%3E%3Cpath d='M12 34L32 16l20 18v16H38V38H26v12H12z' fill='%230ea5e9'/%3E%3Ccircle cx='48' cy='18' r='6' fill='%2310b981'/%3E%3C/svg%3E">
   <title>Veille Immo NC Sentinel • Multi-Sources & Découverte Continue</title>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <!-- Leaflet CSS & JS + MarkerCluster pour la carte interactive (Anti-superposition & 60 FPS) -->
@@ -94,7 +95,9 @@
     .marker-cluster-large div {
       background-color: rgba(217, 119, 6, 0.94) !important;
     }
-    }
+    /* Protection anti-débordement horizontal mobile (390px) */
+    html, body { overflow-x: clip; }
+    select, input { max-width: 100%; min-width: 0; }
     /* Sélecteur de fonds de carte Leaflet personnalisé Dark Mode */
     .leaflet-control-layers {
       background: #151f38 !important;
@@ -677,15 +680,15 @@
             <div>
               <div class="flex items-center gap-2">
                 <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/20 text-sky-400 border border-sky-500/40">
-                  FÉDÉRATION NOUVELLE-CALÉDONIE • 52 AGENCES PARTENAIRES
+                  NOUVELLE-CALÉDONIE • ANNUAIRE PROFESSIONNELS RÉFÉRENCÉS
                 </span>
                 <span id="agenciesActiveCountBadge" class="text-xs text-emerald-400 font-semibold font-mono">0 agences actives</span>
               </div>
               <h3 class="text-base font-bold text-white mt-1 flex items-center gap-2">
-                🏛️ Réseau des 52 Agences Immobilières Calédoniennes (Syndication & Direct)
+                🏛️ Agences Immobilières Calédoniennes Référencées (Index Public)
               </h3>
               <p class="text-xs text-slate-400 mt-0.5">
-                Chaque agence ci-dessous est surveillée par l'agent. Les annonces proviennent directement de leurs passerelles CRM professionnelles (Transellis, Netty, Apimo) synchronisées avec le portail territorial ou de leurs flux directs.
+                Annuaire agrégé des agences immobilières professionnelles publiant sur les portails calédoniens (les particuliers et mandataires individuels sont regroupés de façon anonyme dans la veille).
               </p>
             </div>
             <div class="flex items-center gap-2">
@@ -700,10 +703,10 @@
             <table class="w-full text-left text-xs">
               <thead class="bg-slate-900/80 text-slate-400 uppercase text-[10px] font-semibold border-b border-slate-800">
                 <tr>
-                  <th class="p-3">Agence Partenaire</th>
+                  <th class="p-3">Agence Référencée</th>
                   <th class="p-3">Commune Principale</th>
-                  <th class="p-3">Site Web Officiel</th>
-                  <th class="p-3">Mode d'Ingestion</th>
+                  <th class="p-3">Site Web</th>
+                  <th class="p-3">Portail Principal</th>
                   <th class="p-3">Annonces Actives en Base</th>
                   <th class="p-3 text-right">Action</th>
                 </tr>
@@ -715,17 +718,17 @@
           </div>
         </div>
 
-        <!-- AUTODISCOVERY LOG (Comme sur la capture 1) -->
+        <!-- AUTODISCOVERY LOG -->
         <div class="p-5 rounded-2xl bg-gradient-to-r from-slate-900 to-[var(--card)] border border-sky-500/20 space-y-3">
           <div class="flex items-center justify-between">
             <h3 class="text-sm font-bold text-sky-400 flex items-center gap-2">
               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-              Recherche de Nouvelles Sources (Module d'auto-veille)
+              Suivi des Sources &amp; Contrôle Qualité Automatique
             </h3>
-            <span class="text-[11px] text-slate-400">Prochaine prospection automatique : demain 07h00</span>
+            <span class="text-[11px] text-slate-400">Contrôle Quality Gate + Cadastre NC à chaque import</span>
           </div>
           <p class="text-xs text-slate-300 leading-relaxed">
-            À chaque exécution de la tâche, l'agent exécute des requêtes de recherche spécialisées Google (dorks) ciblant le domaine <code>.nc</code>, les groupes Facebook publics d'immobilier en Nouvelle-Calédonie, ainsi que les sites d'agences locales émergentes pour détecter automatiquement de nouveaux canaux d'annonces.
+            À chaque synchronisation, Sentinel vérifie la cohérence des annonces sur les 4 canaux calédoniens actifs (<code>immonc.com</code>, <code>immobilier.nc</code>, <code>bienmeloger.nc</code>, <code>yatoo.nc</code>), dédoublonne les offres multi-portails et croise les coordonnées avec les jeux Open Data NC (DITTT Cadastre, REFIL et BAN 988xx).
           </p>
         </div>
 
@@ -822,27 +825,27 @@
             <label class="cursor-pointer p-4 rounded-xl border border-[var(--border)] bg-slate-900/60 hover:border-slate-600 transition-all flex flex-col justify-between">
               <div>
                 <div class="flex items-center justify-between mb-2">
-                  <span class="text-xs font-bold text-slate-200">Mode 2 : Cookies de Session</span>
+                  <span class="text-xs font-bold text-slate-200">Mode 2 : Connecteur Local (Optionnel)</span>
                   <input type="radio" name="fbMode" value="cookies" class="text-sky-500">
                 </div>
                 <p class="text-[11px] text-slate-400">
-                  Copier-coller les cookies de session (<code>c_user</code> et <code>xs</code>) issus de votre compte dédié. Idéal pour les serveurs sans interface graphique.
+                  Réservé à un usage personnel en local (inactif en mode public / GitHub Pages).
                 </p>
               </div>
-              <span class="mt-3 px-2 py-0.5 rounded text-[10px] font-medium bg-slate-800 text-slate-300 w-fit">Avancé</span>
+              <span class="mt-3 px-2 py-0.5 rounded text-[10px] font-medium bg-slate-800 text-slate-300 w-fit">Local uniquement</span>
             </label>
 
             <label class="cursor-pointer p-4 rounded-xl border border-[var(--border)] bg-slate-900/60 hover:border-slate-600 transition-all flex flex-col justify-between">
               <div>
                 <div class="flex items-center justify-between mb-2">
-                  <span class="text-xs font-bold text-slate-200">Mode 3 : Groupes Publics</span>
+                  <span class="text-xs font-bold text-slate-200">Mode 3 : Saisie Manuelle</span>
                   <input type="radio" name="fbMode" value="public" class="text-sky-500">
                 </div>
                 <p class="text-[11px] text-slate-400">
-                  Surveillance des publications publiques et de Marketplace sans aucune authentification via des requêtes directes et Google Dorks.
+                  Ajoutez manuellement une annonce repérée sur les réseaux sociaux via le bouton « + Ajouter un bien » (stockage local navigateur).
                 </p>
               </div>
-              <span class="mt-3 px-2 py-0.5 rounded text-[10px] font-medium bg-slate-800 text-slate-300 w-fit">Zéro Risque</span>
+              <span class="mt-3 px-2 py-0.5 rounded text-[10px] font-medium bg-slate-800 text-slate-300 w-fit">Recommandé</span>
             </label>
 
           </div>
@@ -851,16 +854,16 @@
           <div id="browserConfigSection" class="pt-4 border-t border-slate-800 space-y-3">
             <div>
               <label class="block text-xs font-semibold text-slate-200 mb-1">
-                Dossier du Profil Navigateur (Chrome / Edge User Data Directory)
+                Dossier du Profil Navigateur local (optionnel, serveur local uniquement)
               </label>
               <div class="flex gap-2">
-                <input type="text" id="fbProfilePath" value="C:\Users\WD4060\AppData\Local\Google\Chrome\User Data\Profile 1" class="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-[var(--border)] text-xs text-white">
+                <input type="text" id="fbProfilePath" value="" placeholder="Chemin local Chrome / Edge (optionnel)" class="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-[var(--border)] text-xs text-white">
                 <button onclick="testFbConnection()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-all">
                   <span>Tester la Session</span>
                 </button>
               </div>
               <p class="text-[11px] text-slate-400 mt-1">
-                Ce dossier conserve vos identifiants Facebook en local de manière chiffrée sur votre machine Windows.
+                Fonctionnalité désactivée en mode statique GitHub Pages.
               </p>
             </div>
           </div>
@@ -1332,7 +1335,7 @@
         </div>
       </div>
 
-      <div id="mapContainer" class="w-full h-[640px] rounded-2xl overflow-hidden border border-[var(--border)] relative shadow-2xl">
+      <div id="mapContainer" class="w-full h-[440px] md:h-[640px] rounded-2xl overflow-hidden border border-[var(--border)] relative shadow-2xl">
         <!-- Leaflet Map Mount Point -->
       </div>
     </section>
@@ -1840,6 +1843,89 @@
   </main>
 
   <!-- ===================================================================== -->
+  <!-- PIED DE PAGE INSTITUTIONNEL, MENTIONS LÉGALES (LCEN) & LICENCES NC   -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-slate-800/80 bg-slate-950/80 mt-10">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 text-xs text-slate-400">
+      <div class="space-y-1">
+        <div class="flex items-center gap-2 font-bold text-slate-200">
+          <span>🏝️ Sentinel ImmoNC</span>
+          <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px] font-medium">Agrégateur indépendant · Nouvelle-Calédonie</span>
+        </div>
+        <p class="text-[11px] text-slate-400 max-w-2xl leading-relaxed">
+          Plateforme d'agrégation et d'analyse indicative du marché immobilier calédonien. Les estimations IA, verdicts, surfaces cadastrales et règles PUD sont fournis à titre purement informatif et ne remplacent ni un avis de valeur, ni un certificat d'urbanisme ou un acte notarié.
+        </p>
+        <p class="text-[10.5px] text-slate-500">
+          Données géographiques &amp; foncières : DITTT / Gouvernement de la Nouvelle-Calédonie (Open Data Licence Ouverte / Etalab 2.0), BAN 988xx, © contributeurs OpenStreetMap (ODbL).
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <button type="button" onclick="openLegalModal('mentions')" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition-colors cursor-pointer">
+          ⚖️ Mentions Légales
+        </button>
+        <button type="button" onclick="openLegalModal('cgu')" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition-colors cursor-pointer">
+          📋 CGU &amp; Avertissements
+        </button>
+        <button type="button" onclick="openLegalModal('rgpd')" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition-colors cursor-pointer">
+          🔒 RGPD &amp; Droit de retrait
+        </button>
+        <button type="button" onclick="openLegalModal('licences')" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition-colors cursor-pointer">
+          🏛️ Open Data NC
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- MODALE LÉGALE : MENTIONS LÉGALES (LCEN), CGU, RGPD & LICENCES        -->
+  <!-- ===================================================================== -->
+  <div id="legalModal" class="fixed inset-0 bg-black/85 backdrop-blur-sm hidden flex items-center justify-center p-3 sm:p-4" style="z-index: 99999;" onclick="if(event.target===this) closeLegalModal()">
+    <div class="bg-slate-900 border border-slate-700/80 rounded-2xl max-w-3xl w-full max-h-[88vh] overflow-hidden shadow-2xl flex flex-col">
+      <div class="px-5 py-4 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-3">
+        <div>
+          <h2 class="text-sm sm:text-base font-extrabold text-white">⚖️ Informations Légales, RGPD &amp; Licences Open Data NC</h2>
+          <p class="text-[11px] text-slate-400">Cadre réglementaire applicable en Nouvelle-Calédonie (LCEN &amp; RGPD)</p>
+        </div>
+        <button type="button" onclick="closeLegalModal()" class="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center cursor-pointer">✕</button>
+      </div>
+      <div class="px-5 py-2.5 bg-slate-950/50 border-b border-slate-800 flex flex-wrap gap-2 text-xs">
+        <button type="button" id="legalTab_mentions" onclick="switchLegalTab('mentions')" class="px-3 py-1 rounded-lg font-bold bg-sky-500/20 text-sky-300 border border-sky-500/40 cursor-pointer">Mentions Légales</button>
+        <button type="button" id="legalTab_cgu" onclick="switchLegalTab('cgu')" class="px-3 py-1 rounded-lg font-semibold bg-slate-800 text-slate-300 border border-slate-700 cursor-pointer">CGU &amp; Avertissements</button>
+        <button type="button" id="legalTab_rgpd" onclick="switchLegalTab('rgpd')" class="px-3 py-1 rounded-lg font-semibold bg-slate-800 text-slate-300 border border-slate-700 cursor-pointer">RGPD &amp; Retrait</button>
+        <button type="button" id="legalTab_licences" onclick="switchLegalTab('licences')" class="px-3 py-1 rounded-lg font-semibold bg-slate-800 text-slate-300 border border-slate-700 cursor-pointer">Licences Open Data</button>
+      </div>
+      <div class="p-5 overflow-y-auto custom-scrollbar text-xs text-slate-300 space-y-4 leading-relaxed">
+        <div id="legalPane_mentions" class="space-y-3">
+          <h3 class="text-sm font-bold text-white">1. Éditeur &amp; Nature du Service (LCEN)</h3>
+          <p><strong>Sentinel ImmoNC</strong> est un outil indépendant d'agrégation, de structuration et d'analyse d'annonces immobilières publiques diffusées en Nouvelle-Calédonie. Le service n'est pas une agence immobilière, ne détient aucun mandat de vente ou de location et n'intervient pas dans les transactions.</p>
+          <p><strong>Hébergement statique actuel :</strong> GitHub Pages (GitHub, Inc., 88 Colin P Kelly Jr St, San Francisco, CA 94107, États-Unis).</p>
+          <p><strong>Absence de partenariat commercial :</strong> Les portails et agences référencés dans l'annuaire restent entièrement propriétaires de leurs marques, photographies et annonces originales. Chaque fiche renvoie directement vers l'annonce source officielle.</p>
+        </div>
+        <div id="legalPane_cgu" class="hidden space-y-3">
+          <h3 class="text-sm font-bold text-white">2. Conditions d'Utilisation &amp; Limites des Estimations</h3>
+          <p>Les indicateurs de positionnement marché (médianes au m², verdicts « Opportunité » / « Prix Marché » / « À Négocier »), les simulations de financement/rentabilité, les estimations AVM, les règles PUD indicatives ainsi que les rapprochements cadastraux (DITTT / BAN 988xx) sont calculés automatiquement à titre <strong>strictement indicatif</strong>.</p>
+          <p>Seuls l'agence ou le propriétaire mandaté, le notaire, le géomètre-expert ou les services officiels de la DITTT et de la mairie compétente peuvent attester du prix définitif, de la surface exacte, du statut foncier (propriété privée / terre coutumière) ou de la constructibilité d'une parcelle.</p>
+        </div>
+        <div id="legalPane_rgpd" class="hidden space-y-3">
+          <h3 class="text-sm font-bold text-white">3. Protection des Données (RGPD) &amp; Droit de Retrait / Déréférencement</h3>
+          <p><strong>Navigation sans pistage :</strong> Sentinel ImmoNC ne dépose aucun cookie publicitaire ni traceur tiers. Vos favoris, notes personnelles, comparaisons et alertes sont stockés exclusivement en local dans votre navigateur (<code>localStorage</code>).</p>
+          <p><strong>Contacts affichés sur les fiches :</strong> Les coordonnées professionnelles ou directes affichées sur une fiche proviennent exclusivement de l'annonce publique source afin de permettre la mise en relation directe avec l'annonceur. L'annuaire des professionnels filtre automatiquement les particuliers et ne publie que les entités professionnelles identifiées.</p>
+          <p><strong>Exercer vos droits (rectification, opposition, suppression immédiate) :</strong> Tout particulier, négociateur ou professionnel souhaitant masquer ses coordonnées ou demander le déréférencement d'une annonce peut solliciter son retrait via le dépôt du projet ou le contact éditeur ; la suppression est effective dès la prochaine synchronisation.</p>
+        </div>
+        <div id="legalPane_licences" class="hidden space-y-3">
+          <h3 class="text-sm font-bold text-white">4. Sources &amp; Licences Open Data Nouvelle-Calédonie</h3>
+          <ul class="list-disc pl-5 space-y-1.5">
+            <li><strong>Cadastre NC (Parcelles actives) &amp; REFIL (Référentiel des Immeubles) :</strong> Direction des Infrastructures, de la Topographie et des Transports Terrestres (DITTT) — Gouvernement de la Nouvelle-Calédonie (<a href="https://data.gouv.nc" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline">data.gouv.nc</a>), Licence Ouverte / Etalab 2.0.</li>
+            <li><strong>Base Adresse Nationale (BAN 988xx) :</strong> IGN / DINUM, Licence Ouverte 2.0.</li>
+            <li><strong>Cartographie &amp; Voirie :</strong> © contributeurs <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline">OpenStreetMap</a> (ODbL), fond CARTO &amp; imagerie Esri World Imagery.</li>
+            <li><strong>Flux WMS Cadastre :</strong> Service public de consultation <a href="https://cadastre.gouv.nc" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline">cadastre.gouv.nc</a>.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
   <!-- MODALE DE DÉTAIL & DIAGNOSTIC IA (EXACTEMENT COMME LA CAPTURE)       -->
   <!-- ===================================================================== -->
   <div id="detailModal" class="fixed inset-0 bg-black/85 backdrop-blur-sm z-[99999] hidden flex items-center justify-center p-3 sm:p-4" style="z-index: 99999;">
@@ -2070,8 +2156,8 @@
       toast.innerHTML = `
         <span class="text-xl shrink-0 mt-0.5">${icon}</span>
         <div class="flex-1 min-w-0">
-          <h4 class="text-sm font-bold text-white mb-0.5">${title}</h4>
-          <div class="text-xs text-slate-300 whitespace-pre-line leading-relaxed">${message}</div>
+          <h4 class="text-sm font-bold text-white mb-0.5">${escapeHtmlUi(title)}</h4>
+          <div class="text-xs text-slate-300 whitespace-pre-line leading-relaxed">${escapeHtmlUi(message)}</div>
         </div>
         <button class="text-slate-400 hover:text-white text-sm font-bold p-1 shrink-0 transition-colors" title="Fermer">✕</button>
       `;
@@ -2235,21 +2321,21 @@
         return `
           <tr class="hover:bg-slate-800/40 transition-colors">
             <td class="p-4">
-              <div class="font-bold text-white text-sm">${s.name}</div>
-              <div class="text-[11px] text-slate-400">${s.role || ''}</div>
-              <a href="${s.url}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline text-[11px] truncate max-w-xs block mt-0.5">${s.url}</a>
+              <div class="font-bold text-white text-sm">${escapeHtmlUi(s.name)}</div>
+              <div class="text-[11px] text-slate-400">${escapeHtmlUi(s.role || '')}</div>
+              <a href="${safeHttpUrl(s.url)}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline text-[11px] truncate max-w-xs block mt-0.5">${escapeHtmlUi(s.url)}</a>
             </td>
-            <td class="p-4 text-slate-300 font-medium">${s.type}</td>
+            <td class="p-4 text-slate-300 font-medium">${escapeHtmlUi(s.type)}</td>
             <td class="p-4">${badgeStatus}</td>
-            <td class="p-4 text-slate-300 font-mono text-xs">${s.method}</td>
-            <td class="p-4 text-slate-300 font-mono text-[11px]">${s.lastScan}</td>
+            <td class="p-4 text-slate-300 font-mono text-xs">${escapeHtmlUi(s.method)}</td>
+            <td class="p-4 text-slate-300 font-mono text-[11px]">${escapeHtmlUi(s.lastScan)}</td>
             <td class="p-4">${countBadge}</td>
             <td class="p-4 text-right">
               <div class="flex items-center justify-end gap-1.5">
-                <button onclick="refreshSingleSource('${s.id}')" class="text-[11px] px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/30 transition-colors flex items-center gap-1" title="Forcer l'actualisation de cette source">
+                <button data-src="${escapeHtmlUi(s.id)}" onclick="refreshSingleSource(this.dataset.src)" class="text-[11px] px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/30 transition-colors flex items-center gap-1 cursor-pointer" title="Forcer l'actualisation de cette source (serveur local)">
                   <span>🔄 Scanner</span>
                 </button>
-                <button onclick="toggleSourceStatus('${s.id}')" class="text-[11px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors">
+                <button data-src="${escapeHtmlUi(s.id)}" onclick="toggleSourceStatus(this.dataset.src)" class="text-[11px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors cursor-pointer">
                   ${s.status === 'active' ? 'Suspendre' : 'Activer'}
                 </button>
               </div>
@@ -2315,18 +2401,18 @@
             <td class="p-3">
               <div class="flex items-center gap-2.5">
                 <div class="w-8 h-8 rounded-lg border font-bold text-[10px] flex items-center justify-center shrink-0 ${badgeCls}">
-                  ${a.logo_text || 'AG'}
+                  ${escapeHtmlUi(a.logo_text || 'AG')}
                 </div>
                 <div>
-                  <div class="font-bold text-white text-xs">${a.name}</div>
-                  <span class="text-[10px] text-slate-400">${a.primary_source || 'Fédération NC'}</span>
+                  <div class="font-bold text-white text-xs">${escapeHtmlUi(a.name)}</div>
+                  <span class="text-[10px] text-slate-400">${escapeHtmlUi(a.primary_source || 'Portails NC')}</span>
                 </div>
               </div>
             </td>
-            <td class="p-3 text-slate-300 text-xs">${a.city || 'Nouméa'}</td>
+            <td class="p-3 text-slate-300 text-xs">${escapeHtmlUi(a.city || 'Nouméa')}</td>
             <td class="p-3">
-              <a href="${a.website}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline text-xs inline-flex items-center gap-1 truncate max-w-[200px]">
-                <span>${a.website.replace('https://www.', '').replace('https://', '')}</span>
+              <a href="${safeHttpUrl(a.website)}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline text-xs inline-flex items-center gap-1 truncate max-w-[200px]">
+                <span>${escapeHtmlUi(String(a.website || '').replace('https://www.', '').replace('https://', ''))}</span>
                 <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
               </a>
             </td>
@@ -2338,11 +2424,11 @@
             <td class="p-3">${breakdownHtml}</td>
             <td class="p-3 text-right">
               ${hasListings ? `
-                <button onclick="filterByAgency('${a.name.replace(/'/g, "\\'")}')" class="px-2.5 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600 text-sky-300 hover:text-white border border-sky-500/30 text-[11px] font-semibold transition-all flex items-center gap-1 ml-auto">
-                  <span>👁️ Voir annonces (${a.total_listings})</span>
+                <button data-agency="${escapeHtmlUi(a.name)}" onclick="filterByAgency(this.dataset.agency)" class="px-2.5 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600 text-sky-300 hover:text-white border border-sky-500/30 text-[11px] font-semibold transition-all flex items-center gap-1 ml-auto cursor-pointer">
+                  <span>👁️ Voir annonces (${Number(a.total_listings) || 0})</span>
                 </button>
               ` : `
-                <a href="${a.website}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-200 border border-slate-700 text-[11px] font-medium transition-all inline-flex items-center gap-1">
+                <a href="${safeHttpUrl(a.website)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-200 border border-slate-700 text-[11px] font-medium transition-all inline-flex items-center gap-1">
                   <span>🌐 Visiter site</span>
                 </a>
               `}
@@ -2416,7 +2502,8 @@
         optionsHtml += `<option value="Particulier NC">👤 Vendeurs Particuliers (${partCount})</option>`;
       }
       sorted.forEach(([name, c]) => {
-        optionsHtml += `<option value="${name}">${name} (${c})</option>`;
+        const safeName = escapeHtmlUi(name);
+        optionsHtml += `<option value="${safeName}">${safeName} (${c})</option>`;
       });
       sel.innerHTML = optionsHtml;
       if (currentVal) sel.value = currentVal;
@@ -2435,6 +2522,12 @@
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
+    }
+
+    function safeHttpUrl(url, fallback = '#') {
+      const s = String(url ?? '').trim();
+      if (/^https?:\/\//i.test(s)) return escapeHtmlUi(s);
+      return fallback;
     }
 
     function getStoredManualListings() {
@@ -2565,6 +2658,14 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ pages: selectedPages })
         });
+        const ct = resp.headers.get('content-type') || '';
+        if (!resp.ok || !ct.includes('application/json')) {
+          progressBar.style.width = '100%';
+          stepPercent.textContent = 'Statique';
+          statusDetail.textContent = "ℹ️ Mode statique GitHub Pages : l'actualisation en direct nécessite le serveur Python local (server.py). Les données affichées proviennent du dernier export validé.";
+          showNotificationToast("Mode Statique (GitHub Pages)", "L'actualisation en direct n'est disponible qu'avec le serveur Python local. Les données affichées sont issues du dernier snapshot validé.", "info", 5500);
+          return;
+        }
 
         progressBar.style.width = '85%';
         stepPercent.textContent = '85%';
@@ -2625,6 +2726,14 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ source: id, pages: 1 })
         });
+        const ct = resp.headers.get('content-type') || '';
+        if (!resp.ok || !ct.includes('application/json')) {
+          progressBar.style.width = '100%';
+          stepPercent.textContent = 'Statique';
+          statusDetail.textContent = "ℹ️ Mode statique GitHub Pages : le scan ciblé nécessite le serveur Python local (server.py).";
+          showNotificationToast("Mode Statique", "Le scan ciblé est disponible uniquement en mode serveur local.", "info", 4500);
+          return;
+        }
         const result = await resp.json();
 
         progressBar.style.width = '100%';
@@ -3665,7 +3774,7 @@
           : (item.daysOnMarket > 45 ? "bg-amber-950/90 text-amber-300 border-amber-500/40" : "bg-slate-900/90 text-slate-300 border-slate-700/80");
 
         const roomBadge = item.roomType 
-          ? `<span class="px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/25 text-amber-300 border border-amber-500/40 flex items-center gap-1 shadow-sm backdrop-blur-md">🛋️ ${item.roomType}</span>`
+          ? `<span class="px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/25 text-amber-300 border border-amber-500/40 flex items-center gap-1 shadow-sm backdrop-blur-md">🛋️ ${escapeHtmlUi(item.roomType)}</span>`
           : '';
 
         let furnishedBadge = '';
@@ -3675,26 +3784,27 @@
           furnishedBadge = `<span class="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-900/80 text-slate-300 border border-slate-700/80 flex items-center gap-1 backdrop-blur-md">🚪 Non meublé</span>`;
         }
 
+        const hasTargetRange = (item.targetPriceLow != null && item.targetPriceHigh != null && Number(item.targetPriceLow) > 0 && Number(item.targetPriceHigh) > 0);
         let aiVerdictCard = '';
         if (item.marketVerdict === 'A_NEGOCIER') {
           aiVerdictCard = `
-            <div class="p-2 rounded-xl bg-purple-950/40 border border-purple-500/30 flex items-center justify-between text-[11px]">
-              <span class="font-bold text-purple-300 flex items-center gap-1">🤝 À Négocier</span>
-              <span class="font-semibold text-purple-200">Cible : ${formatPriceXPF(item.targetPriceLow)} à ${formatPriceXPF(item.targetPriceHigh)}</span>
+            <div class="p-2 rounded-xl bg-purple-950/40 border border-purple-500/30 flex items-center justify-between gap-2 text-[11px]">
+              <span class="font-bold text-purple-300 flex items-center gap-1 shrink-0">🤝 ${isLoc ? 'Au-dessus du secteur' : 'À Négocier'}</span>
+              <span class="font-semibold text-purple-200 truncate">${hasTargetRange ? `Cible : ${formatPriceXPF(item.targetPriceLow)} à ${formatPriceXPF(item.targetPriceHigh)}` : 'Marge de négociation'}</span>
             </div>
           `;
         } else if (item.marketVerdict === 'OPPORTUNITE') {
           aiVerdictCard = `
-            <div class="p-2 rounded-xl bg-emerald-950/40 border border-emerald-500/30 flex items-center justify-between text-[11px]">
+            <div class="p-2 rounded-xl bg-emerald-950/40 border border-emerald-500/30 flex items-center justify-between gap-2 text-[11px]">
               <span class="font-bold text-emerald-300 flex items-center gap-1">${isLoc ? '🔑 Loyer Attractif' : '🚀 Offre Rare'}</span>
               <span class="font-semibold text-emerald-200">${isLoc ? 'Sous le loyer de marché' : 'Sous le prix marché'}</span>
             </div>
           `;
         } else {
           aiVerdictCard = `
-            <div class="p-2 rounded-xl bg-slate-900/60 border border-slate-800 flex items-center justify-between text-[11px]">
+            <div class="p-2 rounded-xl bg-slate-900/60 border border-slate-800 flex items-center justify-between gap-2 text-[11px]">
               <span class="font-bold text-slate-300 flex items-center gap-1">⚖️ ${isLoc ? 'Loyer Marché' : 'Prix Marché'}</span>
-              <span class="text-slate-400">${isLoc ? 'Conforme au secteur' : 'Marge faible (~4%)'}</span>
+              <span class="text-slate-400">${isLoc ? 'Conforme au secteur' : 'Aligné au quartier'}</span>
             </div>
           `;
         }
@@ -3703,8 +3813,8 @@
           <div class="rounded-2xl bg-[var(--card)] border border-[var(--border)] overflow-hidden hover:border-sky-500/50 hover:shadow-xl hover:shadow-sky-500/5 transition-all duration-300 flex flex-col justify-between group">
             
             <!-- IMAGE & BADGES -->
-            <div class="relative h-52 overflow-hidden cursor-pointer" onclick="openDetailModal('${item.id}')">
-              <img src="${item.image}" alt="${item.title}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+            <div class="relative h-52 overflow-hidden cursor-pointer" onclick="openDetailModal('${escapeHtmlUi(item.id)}')">
+              <img src="${safeHttpUrl(item.image, 'https://images.unsplash.com/photo-1580587771525-78b9dba3b914?auto=format&fit=crop&w=600&q=75')}" alt="${escapeHtmlUi(item.title)}" loading="lazy" decoding="async" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
               <div class="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-transparent to-black/35"></div>
               
               <!-- EN-TÊTE UNIFIÉ DES BADGES (FLUIDE ET SANS SUPERPOSITION) -->
@@ -3714,14 +3824,14 @@
                   ${transBadge}
                   ${item.isColocation ? `
                     <span class="px-2 py-0.5 rounded text-[11px] font-extrabold ${item.colocationType === 'chambre_coloc' ? 'bg-pink-500/35 text-pink-100 border border-pink-400/60' : 'bg-fuchsia-500/30 text-fuchsia-200 border border-fuchsia-400/50'} flex items-center gap-1 shadow-sm backdrop-blur-md">
-                      ${item.colocationLabel || '🤝 Colocation'}
+                      ${escapeHtmlUi(item.colocationLabel || '🤝 Colocation')}
                     </span>
                   ` : ''}
                   ${categoryTag}
                   ${roomBadge}
                   ${furnishedBadge}
                   ${item.isLlmEnriched ? `
-                    <span class="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-purple-500/30 text-purple-200 border border-purple-400/40 backdrop-blur-md shadow-sm flex items-center gap-1" title="Annonce analysée et structurée par l'IA LLM (${item.aiModelName || 'Ollama'})">
+                    <span class="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-purple-500/30 text-purple-200 border border-purple-400/40 backdrop-blur-md shadow-sm flex items-center gap-1" title="Annonce analysée et structurée par l'IA LLM (${escapeHtmlUi(item.aiModelName || 'Ollama')})">
                       🤖 IA LLM
                     </span>
                   ` : (item.isAiEnriched ? `
@@ -3735,8 +3845,8 @@
                     </span>
                   ` : ''}
                   ${item.precisionBadge ? `
-                    <span class="px-1.5 py-0.5 rounded text-[10px] font-bold border backdrop-blur-md shadow-md ${item.precisionBadgeClass || 'border-slate-600/40 text-slate-300 bg-slate-800/40'}" title="${item.precisionDetail || ''}">
-                      ${item.precisionBadge}
+                    <span class="px-1.5 py-0.5 rounded text-[10px] font-bold border backdrop-blur-md shadow-md ${item.precisionBadgeClass || 'border-slate-600/40 text-slate-300 bg-slate-800/40'}" title="${escapeHtmlUi(item.precisionDetail || '')}">
+                      ${escapeHtmlUi(item.precisionBadge)}
                     </span>
                   ` : ''}
                   ${(item.duplicateCount && item.duplicateCount > 1) ? `
@@ -3766,20 +3876,20 @@
                 <div class="flex items-center justify-between gap-2 text-xs text-slate-300">
                   <div class="flex items-center gap-1 truncate pointer-events-auto">
                     <svg class="w-3.5 h-3.5 text-sky-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/></svg>
-                    <span class="font-medium truncate">${item.commune} • ${item.quartier}</span>
+                    <span class="font-medium truncate">${escapeHtmlUi(item.commune)} • ${escapeHtmlUi(item.quartier)}</span>
                   </div>
                   <div class="flex items-center gap-1.5 shrink-0 pointer-events-auto">
                     ${item.photoBadge ? `
                       <span class="px-1.5 py-0.5 rounded text-[9.5px] font-medium border border-slate-700/60 bg-slate-900/80 text-slate-300 backdrop-blur-md shadow-md" title="Date constatée du visuel">
-                        ${item.photoBadge}
+                        ${escapeHtmlUi(item.photoBadge)}
                       </span>
                     ` : ''}
                     <span class="px-1.5 py-0.5 rounded text-[10px] font-semibold border ${ageColor} shrink-0 backdrop-blur-md shadow-md">
-                      ⏱️ ${item.daysOnMarket}j
+                      ⏱️ ${Number(item.daysOnMarket) || 1}j
                     </span>
                   </div>
                 </div>
-                <h3 class="font-bold text-base line-clamp-1 mt-1 text-white drop-shadow-md pointer-events-auto">${item.title}</h3>
+                <h3 class="font-bold text-base line-clamp-1 mt-1 text-white drop-shadow-md pointer-events-auto">${escapeHtmlUi(item.title)}</h3>
               </div>
             </div>
 
@@ -3835,14 +3945,14 @@
                     <div class="text-amber-300 col-span-2 sm:col-span-1 text-[11px]">Charges: <strong>${item.chargesMensuelles.toLocaleString('fr-FR')} F/m</strong></div>
                   ` : ''}
                   ${item.etage ? `
-                    <div class="text-purple-300 text-[11px]">Étage: <strong>${item.etage}${item.hasElevator ? ' (Asc.)' : ''}</strong></div>
+                    <div class="text-purple-300 text-[11px]">Étage: <strong>${escapeHtmlUi(item.etage)}${item.hasElevator ? ' (Asc.)' : ''}</strong></div>
                   ` : ''}
                 </div>
 
                 ${item.directNegotiator ? `
-                  <div class="mt-2 text-[11px] text-emerald-300 bg-emerald-950/40 px-2 py-1 rounded border border-emerald-800/40 flex items-center justify-between">
-                    <span>👤 Négociateur : <strong>${item.directNegotiator}</strong></span>
-                    ${item.directPhone ? `<span class="font-mono text-emerald-400 font-bold">${item.directPhone}</span>` : ''}
+                  <div class="mt-2 text-[11px] text-emerald-300 bg-emerald-950/40 px-2 py-1 rounded border border-emerald-800/40 flex items-center justify-between gap-2">
+                    <span class="truncate">👤 Négociateur : <strong>${escapeHtmlUi(item.directNegotiator)}</strong></span>
+                    ${item.directPhone ? `<span class="font-mono text-emerald-400 font-bold shrink-0">${escapeHtmlUi(item.directPhone)}</span>` : ''}
                   </div>
                 ` : ''}
 
@@ -3850,8 +3960,8 @@
                 <div class="mt-2.5 text-[11px] text-slate-400 flex items-center justify-between">
                   <div class="flex items-center gap-1">
                     <span>Source :</span>
-                    <a href="${item.sourceUrl}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:text-sky-300 font-semibold hover:underline inline-flex items-center gap-0.5">
-                      ${item.source}
+                    <a href="${safeHttpUrl(item.sourceUrl)}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:text-sky-300 font-semibold hover:underline inline-flex items-center gap-0.5">
+                      ${escapeHtmlUi(item.source)}
                       <svg class="w-3 h-3 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
                     </a>
                   </div>
@@ -3911,8 +4021,8 @@
               <!-- ACTIONS AVEC BOUTON 'SIMULER' + 'DÉTAILS & IA' -->
               <div class="pt-3 border-t border-slate-800 flex items-center justify-between gap-2">
                 <div class="overflow-hidden">
-                  <p class="text-xs font-semibold text-slate-200 truncate">${item.agencyName}</p>
-                  <p class="text-[11px] text-slate-400 truncate">${item.agencyPhone}</p>
+                  <p class="text-xs font-semibold text-slate-200 truncate">${escapeHtmlUi(item.agencyName)}</p>
+                  <p class="text-[11px] text-slate-400 truncate">${escapeHtmlUi(item.agencyPhone)}</p>
                 </div>
 
                 <div class="flex items-center gap-1.5 shrink-0">
@@ -3923,27 +4033,27 @@
                     <span class="text-xs leading-none block">⚖️</span>
                   </button>
                   ${(item.agencyPhone && item.agencyPhone !== 'Non renseigné') ? `
-                    <a href="tel:${item.agencyPhone}" title="Appeler" class="p-2 rounded-lg bg-slate-800 hover:bg-sky-600 text-slate-300 hover:text-white transition-colors">
+                    <a href="tel:${encodeURIComponent(String(item.agencyPhone).replace(/[^+\d]/g, ''))}" title="Appeler" class="p-2 rounded-lg bg-slate-800 hover:bg-sky-600 text-slate-300 hover:text-white transition-colors">
                       <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z"/></svg>
                     </a>
                   ` : ''}
                   ${item.whatsapp ? `
-                    <a href="https://wa.me/${item.whatsapp}" target="_blank" rel="noopener noreferrer" title="WhatsApp" class="p-2 rounded-lg bg-emerald-950/60 hover:bg-emerald-600 text-emerald-400 hover:text-white border border-emerald-800/40 transition-colors">
+                    <a href="https://wa.me/${encodeURIComponent(String(item.whatsapp).replace(/\D/g, ''))}" target="_blank" rel="noopener noreferrer" title="WhatsApp" class="p-2 rounded-lg bg-emerald-950/60 hover:bg-emerald-600 text-emerald-400 hover:text-white border border-emerald-800/40 transition-colors">
                       <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.582 2.128 2.182-.573c.978.58 1.911.928 3.145.929 3.178 0 5.767-2.587 5.768-5.766.001-3.187-2.575-5.771-5.764-5.771zm3.392 8.244c-.144.405-.837.774-1.17.824-.299.045-.677.063-1.092-.069-.252-.08-.575-.187-.988-.365-1.739-.751-2.874-2.502-2.961-2.617-.087-.116-.708-.94-.708-1.793s.448-1.273.607-1.446c.159-.173.346-.217.462-.217l.332.007c.106.005.249-.04.39.298.144.347.491 1.2.534 1.287.043.087.072.188.014.304-.058.116-.087.188-.173.289l-.26.304c-.087.086-.177.18-.076.354.101.174.449.741.964 1.201.662.591 1.221.774 1.394.86.173.086.275.072.376-.043.101-.116.433-.506.549-.68.116-.173.231-.145.39-.087s1.011.477 1.184.564.289.13.332.203c.043.072.043.419-.101.824z"/></svg>
                     </a>
                   ` : ''}
                   <!-- BOUTON SIMULATION (ADAPTÉ VENTE OU LOCATION) -->
                   ${isLoc ? `
-                    <button onclick="prefillSimulation(${Math.round(item.currentPrice * 180)}, ${item.currentPrice})" class="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition-all flex items-center gap-1" title="Simuler l'investissement locatif">
+                    <button onclick="prefillSimulation(${Math.round(Number(item.currentPrice || 0) * 180)}, ${Number(item.currentPrice || 0)})" class="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition-all flex items-center gap-1" title="Simuler l'investissement locatif">
                       <span>📊 Rentabilité</span>
                     </button>
                   ` : `
-                    <button onclick="prefillSimulation(${item.currentPrice}, ${Math.round(item.currentPrice * 0.0055)})" class="px-2.5 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/40 text-sky-300 border border-sky-500/30 text-xs font-semibold transition-all flex items-center gap-1" title="Simuler le financement">
+                    <button onclick="prefillSimulation(${Number(item.currentPrice || 0)}, ${Math.round(Number(item.currentPrice || 0) * 0.0055)})" class="px-2.5 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/40 text-sky-300 border border-sky-500/30 text-xs font-semibold transition-all flex items-center gap-1" title="Simuler le financement">
                       <span>💰 Simuler</span>
                     </button>
                   `}
                   <!-- BOUTON DÉTAIL & IA -->
-                  <button onclick="openDetailModal('${item.id}')" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold shadow-md shadow-sky-600/20 transition-all flex items-center gap-1">
+                  <button onclick="openDetailModal('${escapeHtmlUi(item.id)}')" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold shadow-md shadow-sky-600/20 transition-all flex items-center gap-1">
                     <span>✨ Détails & IA</span>
                   </button>
                 </div>
@@ -4100,11 +4210,7 @@
     };
 
     function escapeHtmlSafe(str) {
-      return String(str || '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+      return escapeHtmlUi(str);
     }
 
     function formatAiBulletHtml(rawBullet) {
@@ -4245,7 +4351,7 @@
       content.innerHTML = `
         <!-- HEADER IMAGE & OVERLAY AVEC CARROUSEL DÉFILANT -->
         <div class="relative h-72 sm:h-96 w-full overflow-hidden select-none group" id="modalCarouselContainer" onmouseenter="pauseModalCarousel()" onmouseleave="resumeModalCarousel()">
-          <img id="modalCarouselImage" src="${photos[0]}" alt="${item.title}" class="w-full h-full object-cover transition-opacity duration-300">
+          <img id="modalCarouselImage" src="${safeHttpUrl(photos[0], 'https://images.unsplash.com/photo-1580587771525-78b9dba3b914?auto=format&fit=crop&w=800&q=80')}" alt="${escapeHtmlUi(item.title)}" class="w-full h-full object-cover transition-opacity duration-300">
           <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/40 to-black/20 pointer-events-none"></div>
 
           ${photos.length > 1 ? `
@@ -4263,10 +4369,10 @@
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M9 5l7 7-7 7"/></svg>
             </button>
 
-            <!-- DOTS INDICATEURS AU BAS DU HEADER -->
-            <div id="modalCarouselDots" class="absolute bottom-24 sm:bottom-20 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-950/60 backdrop-blur-md border border-slate-800/80 max-w-[85%] overflow-x-auto custom-scrollbar">
+            <!-- DOTS INDICATEURS EN HAUT AU CENTRE (ZÉRO CHEVAUCHEMENT AVEC LES BADGES) -->
+            <div id="modalCarouselDots" class="hidden sm:flex absolute top-4 left-1/2 -translate-x-1/2 z-20 items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-950/65 backdrop-blur-md border border-slate-800/80 max-w-[44%] overflow-x-auto custom-scrollbar">
               ${photos.map((_, i) => `
-                <button onclick="setModalPhoto(${i}, event)" class="rounded-full transition-all ${i === 0 ? 'w-6 h-2 bg-sky-400 shadow-sm shadow-sky-400/50' : 'w-2 h-2 bg-white/40 hover:bg-white'}" data-dot-idx="${i}"></button>
+                <button onclick="setModalPhoto(${i}, event)" class="rounded-full shrink-0 transition-all ${i === 0 ? 'w-6 h-2 bg-sky-400 shadow-sm shadow-sky-400/50' : 'w-2 h-2 bg-white/40 hover:bg-white'}" data-dot-idx="${i}"></button>
               `).join('')}
             </div>
           ` : ''}
@@ -4276,15 +4382,15 @@
               ${transBadge}
               ${item.isColocation ? `
                 <span class="px-3 py-1 rounded-lg text-xs font-extrabold ${item.colocationType === 'chambre_coloc' ? 'bg-pink-600 text-white' : 'bg-fuchsia-600 text-white'} shadow-md flex items-center gap-1">
-                  ${item.colocationLabel || '🤝 Colocation'}
+                  ${escapeHtmlUi(item.colocationLabel || '🤝 Colocation')}
                 </span>
               ` : ''}
               <span class="px-3 py-1 rounded-lg text-xs font-bold bg-sky-500 text-white shadow-md">
-                ${item.categoryLabel}
+                ${escapeHtmlUi(item.categoryLabel)}
               </span>
               ${item.roomType ? `
                 <span class="px-3 py-1 rounded-lg text-xs font-bold bg-amber-500 text-slate-950 shadow-md flex items-center gap-1">
-                  🛋️ ${item.roomType}${item.bedrooms ? ` (${item.bedrooms} ch.)` : ''}
+                  🛋️ ${escapeHtmlUi(item.roomType)}${item.bedrooms ? ` (${item.bedrooms} ch.)` : ''}
                 </span>
               ` : ''}
               ${item.surfaceHabitable ? `
@@ -4304,7 +4410,7 @@
               ` : ''}
               ${item.etage ? `
                 <span class="px-3 py-1 rounded-lg text-xs font-bold bg-purple-600 text-white shadow-md flex items-center gap-1">
-                  🏢 ${item.etage.toLowerCase().includes('étage') ? item.etage : 'Étage ' + item.etage}
+                  🏢 ${escapeHtmlUi(String(item.etage).toLowerCase().includes('étage') ? item.etage : 'Étage ' + item.etage)}
                 </span>
               ` : ''}
               ${item.hasElevator ? `
@@ -4314,7 +4420,7 @@
               ` : ''}
               ${item.parkingDetail ? `
                 <span class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-800 text-slate-200 border border-slate-600 shadow-md flex items-center gap-1">
-                  🚗 ${item.parkingDetail}
+                  🚗 ${escapeHtmlUi(item.parkingDetail)}
                 </span>
               ` : (item.parkings ? `
                 <span class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-800 text-slate-200 border border-slate-600 shadow-md flex items-center gap-1">
@@ -4331,13 +4437,13 @@
                 </span>
               ` : '')}
             </div>
-            <h2 class="text-xl sm:text-2xl font-black text-white leading-tight drop-shadow-md">${item.title}</h2>
+            <h2 class="text-xl sm:text-2xl font-black text-white leading-tight drop-shadow-md">${escapeHtmlUi(item.title)}</h2>
             <p class="text-xs sm:text-sm text-slate-300 mt-1 flex items-center gap-2 flex-wrap drop-shadow-sm">
-              <span>📍 ${item.commune} (${item.quartier})</span>
+              <span>📍 ${escapeHtmlUi(item.commune)} (${escapeHtmlUi(item.quartier)})</span>
               <span>•</span>
               <span>Source :</span>
-              <a href="${item.sourceUrl}" target="_blank" rel="noopener noreferrer" class="text-sky-300 hover:text-white underline font-semibold inline-flex items-center gap-1">
-                ${item.source}
+              <a href="${safeHttpUrl(item.sourceUrl)}" target="_blank" rel="noopener noreferrer" class="text-sky-300 hover:text-white underline font-semibold inline-flex items-center gap-1">
+                ${escapeHtmlUi(item.source)}
                 <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
               </a>
             </p>
@@ -4394,7 +4500,7 @@
               ` : ''}
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 ${item.multiPortals.map((mp, idx) => `
-                  <a href="${escapeHtmlUi(mp.url || '#')}" target="_blank" rel="noopener noreferrer" class="p-3 rounded-xl bg-slate-900/90 border ${idx === 0 && item.priceSpreadXpf > 0 ? 'border-emerald-500/50' : 'border-slate-800'} hover:border-sky-500/50 flex items-center justify-between gap-2 transition-all">
+                  <a href="${safeHttpUrl(mp.url)}" target="_blank" rel="noopener noreferrer" class="p-3 rounded-xl bg-slate-900/90 border ${idx === 0 && item.priceSpreadXpf > 0 ? 'border-emerald-500/50' : 'border-slate-800'} hover:border-sky-500/50 flex items-center justify-between gap-2 transition-all">
                     <div class="min-w-0">
                       <div class="flex items-center gap-1.5">
                         <span class="text-xs font-bold text-white truncate">${escapeHtmlUi(mp.agencyName || 'Agence')}</span>
@@ -4428,7 +4534,7 @@
                 <div class="flex items-center gap-2 mt-1">
                   <span class="text-xs font-medium text-slate-400">${formatPriceEUR(item.currentPrice)}${isLoc ? ' / mois' : ''}</span>
                   <span class="text-xs text-slate-500">•</span>
-                  <span class="text-xs text-slate-400">Mis à jour le ${item.lastUpdateDate || 'Récemment'}</span>
+                  <span class="text-xs text-slate-400">Mis à jour le ${escapeHtmlUi(item.lastUpdateDate || 'Récemment')}</span>
                 </div>
               </div>
               ${dropAmount > 0 ? `
@@ -4471,9 +4577,9 @@
                     <div class="absolute -left-6 top-1 w-3.5 h-3.5 rounded-full ${isLast ? 'bg-emerald-400 ring-4 ring-emerald-500/20' : 'bg-slate-500'}"></div>
                     <div class="flex items-baseline justify-between text-sm">
                       <span class="font-bold text-white">${formatPriceXPF(h.price)}${isLoc ? ' / mois' : ''}</span>
-                      <span class="text-xs text-slate-400">${h.date}</span>
+                      <span class="text-xs text-slate-400">${escapeHtmlUi(h.date)}</span>
                     </div>
-                    <p class="text-xs text-slate-400 mt-0.5">${h.label}</p>
+                    <p class="text-xs text-slate-400 mt-0.5">${escapeHtmlUi(h.label)}</p>
                   </div>
                 `;
               }).join('')}
@@ -4645,11 +4751,11 @@
                   </div>
                   <div>
                     <h4 class="text-sm font-bold text-white">Analyse Économique & Diagnostic de Marché (IA)</h4>
-                    <p class="text-[11px] text-indigo-300">Recalculé lors du dernier scan quotidien</p>
+                    <p class="text-[11px] text-indigo-300">Positionnement indicatif sur comparables locaux</p>
                   </div>
                 </div>
                 <span class="px-3 py-1 rounded-full text-xs font-bold ${item.marketVerdict === 'A_NEGOCIER' ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40' : (item.marketVerdict === 'OPPORTUNITE' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-slate-800 text-slate-300')}">
-                  ${item.verdictBadge || (item.status === 'price_drop' ? '📉 Baisse de prix' : '🎯 Estimation IA')}
+                  ${escapeHtmlUi(item.verdictBadge || (item.status === 'price_drop' ? '📉 Baisse de prix' : '🎯 Estimation IA'))}
                 </span>
               </div>
 
@@ -4657,36 +4763,38 @@
               <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
                 <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
                   <span class="text-[10px] text-slate-400 block">Ancienneté sur le marché</span>
-                  <span class="font-bold text-white text-sm">⏱️ ${item.daysOnMarket || item.lastUpdateDays || 12} jours</span>
-                  <span class="text-[10px] text-slate-400 block mt-0.5">Moyenne secteur : ${item.avgDaysOnMarket || 60} jours</span>
+                  <span class="font-bold text-white text-sm">⏱️ ${Number(item.daysOnMarket || item.lastUpdateDays || 1)} jours</span>
+                  <span class="text-[10px] text-slate-400 block mt-0.5">Moyenne secteur : ${Number(item.avgDaysOnMarket || 60)} jours</span>
                 </div>
                 <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
                   <span class="text-[10px] text-slate-400 block">${isLoc ? 'Ratio Loyer / m²' : 'Ratio Prix / m²'}</span>
                   <span class="font-bold text-white text-sm">${item.priceM2 ? Math.round(item.priceM2).toLocaleString('fr-FR') + (isLoc ? ' F/m²/mois' : ' F/m²') : 'N/C'}</span>
-                  <span class="text-[10px] text-indigo-300 block mt-0.5">${isLoc ? 'Moyenne locative secteur' : 'Secteur ' + (item.quartier || 'NC')} : ${item.avgPriceM2Sector ? item.avgPriceM2Sector.toLocaleString('fr-FR') + (isLoc ? ' F/m²/mois' : ' F/m²') : '320 000 F/m²'}</span>
+                  <span class="text-[10px] text-indigo-300 block mt-0.5">${isLoc ? 'Médiane locative' : 'Secteur ' + escapeHtmlUi(item.quartier || 'NC')} : ${item.avgPriceM2Sector ? Math.round(item.avgPriceM2Sector).toLocaleString('fr-FR') + (isLoc ? ' F/m²/mois' : ' F/m²') : 'N/C'}</span>
                 </div>
                 <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800 col-span-2 sm:col-span-1">
                   <span class="text-[10px] text-slate-400 block">Tension du Marché</span>
-                  <span class="font-semibold text-slate-200 text-xs block">${item.marketTension || (item.category === 'terrain_constructible' ? 'Marché Équilibré (Offre stable)' : 'Marché Dynamique')}</span>
+                  <span class="font-semibold text-slate-200 text-xs block">${escapeHtmlUi(item.marketTension || 'Marché Équilibré')}</span>
                 </div>
               </div>
 
               <!-- ARGUMENTAIRE TEXTUEL ANALYTIQUE -->
               <div class="space-y-1.5 text-xs">
-                <h5 class="font-bold text-slate-200">${item.aiAnalysis.verdictTitle}</h5>
-                <p class="text-slate-300 leading-relaxed">${item.aiAnalysis.contextText}</p>
+                <h5 class="font-bold text-slate-200">${escapeHtmlUi(item.aiAnalysis.verdictTitle)}</h5>
+                <p class="text-slate-300 leading-relaxed">${escapeHtmlUi(item.aiAnalysis.contextText)}</p>
               </div>
 
               <!-- FOURCHETTE DE PRIX / LOYER CONSEILLÉE ET LEVIERS -->
               <div class="p-4 rounded-xl bg-slate-950/70 border border-indigo-900/50 space-y-3">
-                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs pb-2 border-b border-slate-800">
-                  <span class="text-indigo-300 font-semibold">🎯 ${isLoc ? 'Fourchette de loyer estimée :' : 'Fourchette d\'offre recommandée :'}</span>
-                  <span class="text-sm font-black text-emerald-400">${formatPriceXPF(item.targetPriceLow)}${isLoc ? '/mois' : ''} à ${formatPriceXPF(item.targetPriceHigh)}${isLoc ? '/mois' : ''}</span>
-                </div>
+                ${(item.targetPriceLow != null && item.targetPriceHigh != null && Number(item.targetPriceLow) > 0 && Number(item.targetPriceHigh) > 0) ? `
+                  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs pb-2 border-b border-slate-800">
+                    <span class="text-indigo-300 font-semibold">🎯 ${isLoc ? 'Fourchette de loyer observée :' : 'Fourchette d\'offre indicative (comparables) :'}</span>
+                    <span class="text-sm font-black text-emerald-400">${formatPriceXPF(item.targetPriceLow)}${isLoc ? '/mois' : ''} à ${formatPriceXPF(item.targetPriceHigh)}${isLoc ? '/mois' : ''}</span>
+                  </div>
+                ` : ''}
                 <div>
                   <p class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5">${isLoc ? 'Points de vigilance pour le locataire / bailleur :' : 'Leviers & Arguments pour la négociation :'}</p>
                   <ul class="space-y-1.5 text-xs text-slate-300">
-                    ${(item.aiAnalysis.levers || []).map(l => `<li class="flex items-start gap-2"><span class="text-indigo-400 font-bold text-sm">›</span><span class="leading-snug">${l}</span></li>`).join('')}
+                    ${(item.aiAnalysis.levers || []).map(l => `<li class="flex items-start gap-2"><span class="text-indigo-400 font-bold text-sm">›</span><span class="leading-snug">${escapeHtmlUi(l)}</span></li>`).join('')}
                   </ul>
                 </div>
               </div>
@@ -4701,7 +4809,7 @@
                 <h4 class="text-sm font-bold text-white">Spécifications Techniques & Détails Complémentaires</h4>
               </div>
               <span class="px-2.5 py-0.5 rounded text-[11px] font-bold bg-sky-950 text-sky-300 border border-sky-600/40">
-                100% Données Agence
+                Données Extraites
               </span>
             </div>
 
@@ -4720,15 +4828,15 @@
               </div>
               <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
                 <span class="text-[10px] text-slate-400 block uppercase tracking-wider">Étage & Ascenseur</span>
-                <span class="font-bold text-white text-base block mt-0.5">${item.etage ? (item.etage.toLowerCase().includes('étage') ? item.etage : 'Étage ' + item.etage) : 'N/C'}${item.hasElevator ? ' (Ascenseur)' : ''}</span>
+                <span class="font-bold text-white text-base block mt-0.5">${item.etage ? escapeHtmlUi(String(item.etage).toLowerCase().includes('étage') ? item.etage : 'Étage ' + item.etage) : 'N/C'}${item.hasElevator ? ' (Ascenseur)' : ''}</span>
               </div>
               <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
                 <span class="text-[10px] text-slate-400 block uppercase tracking-wider">Stationnement</span>
-                <span class="font-bold text-white text-base block mt-0.5">${item.parkingDetail || (item.parkings ? item.parkings + ' place(s)' : 'Non précisé')}</span>
+                <span class="font-bold text-white text-base block mt-0.5">${item.parkingDetail ? escapeHtmlUi(item.parkingDetail) : (item.parkings ? item.parkings + ' place(s)' : 'Non précisé')}</span>
               </div>
               <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
                 <span class="text-[10px] text-slate-400 block uppercase tracking-wider">Pièces / Chambres</span>
-                <span class="font-bold text-white text-base block mt-0.5">${item.roomType || (item.rooms ? item.rooms + ' pièces' : 'N/C')}${item.bedrooms ? ' (' + item.bedrooms + ' ch.)' : ''}</span>
+                <span class="font-bold text-white text-base block mt-0.5">${item.roomType ? escapeHtmlUi(item.roomType) : (item.rooms ? item.rooms + ' pièces' : 'N/C')}${item.bedrooms ? ' (' + item.bedrooms + ' ch.)' : ''}</span>
               </div>
               <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
                 <span class="text-[10px] text-slate-400 block uppercase tracking-wider">Climatisation</span>
@@ -4747,13 +4855,13 @@
                   ${Object.entries(item.complementaryDetails).map(([cat, list]) => `
                     <div class="p-3 rounded-xl bg-slate-950/80 border border-slate-800">
                       <div class="text-[11px] font-bold text-sky-400 uppercase tracking-wider mb-1.5 flex items-center gap-1">
-                        <span>🔹</span> <span>${cat}</span>
+                        <span>🔹</span> <span>${escapeHtmlUi(cat)}</span>
                       </div>
                       <ul class="space-y-1 text-[11px] text-slate-300">
                         ${(Array.isArray(list) ? list : [list]).map(it => `
                           <li class="flex items-start gap-1.5">
                             <span class="text-slate-500">•</span>
-                            <span>${it}</span>
+                            <span>${escapeHtmlUi(it)}</span>
                           </li>
                         `).join('')}
                       </ul>
@@ -4772,26 +4880,26 @@
                 <h4 class="text-sm font-bold text-white">Descriptif & Caractéristiques du bien</h4>
                 ${item.isLlmEnriched ? `
                   <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-purple-500/20 text-purple-300 border border-purple-500/30 flex items-center gap-1" title="Structuré sémantiquement par IA LLM locale">
-                    <span>🤖</span> Enrichi IA (${item.aiModelName || 'Ollama'})
+                    <span>🤖</span> Enrichi IA (${escapeHtmlUi(item.aiModelName || 'Ollama')})
                   </span>
                 ` : (item.isAiEnriched ? `
                   <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30 flex items-center gap-1" title="Fiche structurée par le moteur déterministe Canonique v4">
-                    <span>⚡</span> Structuré Canonique v4 (${item.aiModelName || 'Tier-1'})
+                    <span>⚡</span> Structuré Canonique v4 (${escapeHtmlUi(item.aiModelName || 'Tier-1')})
                   </span>
                 ` : '')}
               </div>
               <div class="flex items-center gap-2 flex-wrap">
                 <!-- Bouton 1-clic IA Enrichissement -->
-                <button id="btnAiEnrichModal_${item.id}" onclick="triggerAiEnrichModal('${item.id}')" class="px-2.5 py-1 rounded-lg text-xs font-semibold ${item.isAiEnriched ? 'text-purple-300 hover:text-white bg-purple-950/40 hover:bg-purple-900/60 border border-purple-500/40' : 'text-sky-300 hover:text-white bg-gradient-to-r from-purple-600/30 to-sky-600/30 hover:from-purple-600/50 hover:to-sky-600/50 border border-purple-500/50'} shadow-sm transition-all flex items-center gap-1.5 cursor-pointer" title="${item.isAiEnriched ? 'Ré-exécuter l\'analyse sémantique IA pour mettre à jour les contacts et rubriques' : 'Analyser et structurer cette annonce avec l\'IA locale'}">
+                <button id="btnAiEnrichModal_${escapeHtmlUi(item.id)}" onclick="triggerAiEnrichModal('${escapeHtmlUi(item.id)}')" class="px-2.5 py-1 rounded-lg text-xs font-semibold ${item.isAiEnriched ? 'text-purple-300 hover:text-white bg-purple-950/40 hover:bg-purple-900/60 border border-purple-500/40' : 'text-sky-300 hover:text-white bg-gradient-to-r from-purple-600/30 to-sky-600/30 hover:from-purple-600/50 hover:to-sky-600/50 border border-purple-500/50'} shadow-sm transition-all flex items-center gap-1.5 cursor-pointer" title="${item.isAiEnriched ? 'Ré-exécuter l\'analyse sémantique IA pour mettre à jour les contacts et rubriques' : 'Analyser et structurer cette annonce avec l\'IA locale'}">
                   <span>${item.isAiEnriched ? '🔄' : '✨'}</span>
                   <span>${item.isAiEnriched ? 'Ré-analyser IA' : 'Analyser avec l\'IA'}</span>
                 </button>
                 <!-- Double-Vue Toggle -->
                 <div class="inline-flex p-1 rounded-xl bg-slate-950/80 border border-slate-800 self-start sm:self-auto">
-                  <button id="btnDescStructured_${item.id}" onclick="toggleDescriptionView('${item.id}', 'structured')" class="px-2.5 py-1 rounded-lg text-xs font-bold text-sky-300 bg-sky-950/80 border border-sky-500/50 shadow-sm transition-all flex items-center gap-1.5">
+                  <button id="btnDescStructured_${escapeHtmlUi(item.id)}" onclick="toggleDescriptionView('${escapeHtmlUi(item.id)}', 'structured')" class="px-2.5 py-1 rounded-lg text-xs font-bold text-sky-300 bg-sky-950/80 border border-sky-500/50 shadow-sm transition-all flex items-center gap-1.5">
                     <span>✨</span> Fiche Structurée
                   </button>
-                  <button id="btnDescRaw_${item.id}" onclick="toggleDescriptionView('${item.id}', 'raw')" class="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-400 hover:text-white bg-slate-800/60 transition-all flex items-center gap-1.5">
+                  <button id="btnDescRaw_${escapeHtmlUi(item.id)}" onclick="toggleDescriptionView('${escapeHtmlUi(item.id)}', 'raw')" class="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-400 hover:text-white bg-slate-800/60 transition-all flex items-center gap-1.5">
                     <span>📄</span> Texte Brut
                   </button>
                 </div>
@@ -4803,31 +4911,31 @@
               <div class="flex flex-wrap gap-2 pt-1 pb-0.5">
                 ${item.descriptionHighlights.map(h => `
                   <span class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-sky-950/50 border border-sky-500/30 text-sky-300 shadow-sm flex items-center gap-1.5">
-                    ${h}
+                    ${escapeHtmlUi(h)}
                   </span>
                 `).join('')}
               </div>
             ` : ''}
 
             <!-- Vue 1 : Fiche Structurée en Rubriques Invariantes (Gabarit Canonique v4) -->
-            <div id="descStructured_${item.id}" class="space-y-3">
+            <div id="descStructured_${escapeHtmlUi(item.id)}" class="space-y-3">
               ${(item.structuredDescription && item.structuredDescription.length > 0)
                 ? renderStructuredSectionsGrid(item.structuredDescription, false)
                 : `
                 <div class="p-4 rounded-xl bg-slate-900/50 border border-slate-800">
-                  <p class="text-xs sm:text-sm text-slate-300 leading-relaxed whitespace-pre-line">${item.description}</p>
+                  <p class="text-xs sm:text-sm text-slate-300 leading-relaxed whitespace-pre-line">${escapeHtmlUi(item.description)}</p>
                 </div>
               `}
             </div>
 
             <!-- Vue 2 : Texte Brut Original (Intégrité 100%) -->
-            <div id="descRaw_${item.id}" class="hidden">
+            <div id="descRaw_${escapeHtmlUi(item.id)}" class="hidden">
               <div class="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
                 <div class="flex items-center justify-between text-[11px] text-slate-400 pb-1.5 border-b border-slate-800">
                   <span>Texte original intégral publié par l'agence sans altération</span>
                   <span class="font-mono text-slate-500">${(item.description || '').length} caractères</span>
                 </div>
-                <p class="text-xs text-slate-300 font-mono leading-relaxed whitespace-pre-line select-text">${item.description}</p>
+                <p class="text-xs text-slate-300 font-mono leading-relaxed whitespace-pre-line select-text">${escapeHtmlUi(item.description)}</p>
               </div>
             </div>
           </div>
@@ -4843,7 +4951,7 @@
                   <h4 class="text-sm font-bold text-white flex items-center gap-2">
                     Audit de Géolocalisation & Datation des Photos
                     <span class="px-2 py-0.5 rounded text-[10px] font-bold ${item.precisionBadgeClass || 'bg-slate-800 text-slate-300 border border-slate-700'}">
-                      ${item.precisionBadge || 'Précision Standard'}
+                      ${escapeHtmlUi(item.precisionBadge || 'Précision Standard')}
                     </span>
                   </h4>
                   <p class="text-[11px] text-slate-400">Croisement multi-sources : EXIF GPS natif, NLP REFIL DITTT et Référentiel Cadastral NC</p>
@@ -4929,23 +5037,25 @@
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   ${directContactsList.map(c => `
-                    <div class="flex items-center justify-between p-3 rounded-lg bg-slate-900/90 border border-slate-800 hover:border-emerald-500/40 transition-all">
-                      <div>
-                        <div class="font-bold text-white text-xs flex items-center gap-1.5">
-                          <span>${c.name}</span>
+                    <div class="flex items-center justify-between p-3 rounded-lg bg-slate-900/90 border border-slate-800 hover:border-emerald-500/40 transition-all gap-2">
+                      <div class="min-w-0">
+                        <div class="font-bold text-white text-xs flex items-center gap-1.5 truncate">
+                          <span class="truncate">${escapeHtmlUi(c.name)}</span>
                         </div>
-                        <div class="text-[11px] text-slate-300 font-mono pt-0.5">${c.phone}</div>
+                        <div class="text-[11px] text-slate-300 font-mono pt-0.5">${escapeHtmlUi(c.phone)}</div>
                       </div>
-                      <div class="flex items-center gap-1.5">
-                        <a href="tel:${c.phone}" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition-all inline-flex items-center gap-1 shadow-sm">
-                          📞 Appeler
-                        </a>
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        ${c.phone ? `
+                          <a href="tel:${encodeURIComponent(String(c.phone).replace(/[^+\d]/g, ''))}" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition-all inline-flex items-center gap-1 shadow-sm">
+                            📞 Appeler
+                          </a>
+                        ` : ''}
                         ${c.whatsapp ? `
-                          <a href="https://wa.me/${c.whatsapp}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg bg-emerald-950 hover:bg-emerald-900 border border-emerald-600/50 text-emerald-300 text-[11px] font-bold transition-all inline-flex items-center gap-1">
+                          <a href="https://wa.me/${encodeURIComponent(String(c.whatsapp).replace(/\D/g, ''))}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg bg-emerald-950 hover:bg-emerald-900 border border-emerald-600/50 text-emerald-300 text-[11px] font-bold transition-all inline-flex items-center gap-1">
                             💬 WA
                           </a>
                         ` : (c.email ? `
-                          <a href="mailto:${c.email}" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold transition-all inline-flex items-center gap-1">
+                          <a href="mailto:${encodeURIComponent(String(c.email))}" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold transition-all inline-flex items-center gap-1">
                             ✉️ Email
                           </a>
                         ` : '')}
@@ -4959,51 +5069,51 @@
             <!-- COORDONNÉES DE L'AGENCE SOURCE -->
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-1 border-t border-slate-800/60">
               <div class="space-y-1">
-                <p class="text-base font-bold text-white">${item.agencyName}</p>
+                <p class="text-base font-bold text-white">${escapeHtmlUi(item.agencyName)}</p>
                 <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
                   ${(item.agencyPhone && item.agencyPhone !== 'Non renseigné')
-                    ? `<p>Tél agence : <a href="tel:${item.agencyPhone}" class="text-sky-400 hover:underline font-semibold">${item.agencyPhone}</a></p>`
+                    ? `<p>Tél agence : <a href="tel:${encodeURIComponent(String(item.agencyPhone).replace(/[^+\d]/g, ''))}" class="text-sky-400 hover:underline font-semibold">${escapeHtmlUi(item.agencyPhone)}</a></p>`
                     : `<p class="text-slate-400">Tél agence : <span class="italic">Non renseigné</span></p>`}
-                  ${item.agencyEmail ? `<p>Email : <a href="mailto:${item.agencyEmail}" class="text-sky-400 hover:underline font-mono">${item.agencyEmail}</a></p>` : ''}
+                  ${item.agencyEmail ? `<p>Email : <a href="mailto:${encodeURIComponent(String(item.agencyEmail))}" class="text-sky-400 hover:underline font-mono">${escapeHtmlUi(item.agencyEmail)}</a></p>` : ''}
                 </div>
-                <p class="text-[11px] text-slate-400">Source : <strong>${item.source}</strong></p>
+                <p class="text-[11px] text-slate-400">Source : <strong>${escapeHtmlUi(item.source)}</strong></p>
                 ${(item.agencyHours && item.agencyHours.length > 0) ? `
                   <div class="pt-1 text-[11px] text-slate-400">
-                    <span class="font-semibold text-slate-300">Horaires :</span> ${item.agencyHours.filter(h => !h.toLowerCase().startsWith('horaires')).join(' • ')}
+                    <span class="font-semibold text-slate-300">Horaires :</span> ${escapeHtmlUi(item.agencyHours.filter(h => !String(h).toLowerCase().startsWith('horaires')).join(' • '))}
                   </div>
                 ` : ''}
                 ${(item.agencyLegal && item.agencyLegal.length > 0) ? `
                   <div class="text-[10px] text-slate-500 font-mono">
-                    ${item.agencyLegal.join(' • ')}
+                    ${escapeHtmlUi(item.agencyLegal.join(' • '))}
                   </div>
                 ` : ''}
               </div>
               <div class="flex flex-wrap gap-2">
                 ${(item.agencyPhone && item.agencyPhone !== 'Non renseigné') ? `
-                  <a href="tel:${item.agencyPhone}" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold transition-all">
+                  <a href="tel:${encodeURIComponent(String(item.agencyPhone).replace(/[^+\d]/g, ''))}" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold transition-all">
                     📞 Appeler l'agence
                   </a>
                 ` : ''}
                 ${item.whatsapp ? `
-                  <a href="https://wa.me/${item.whatsapp}" target="_blank" rel="noopener noreferrer" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-all">
+                  <a href="https://wa.me/${encodeURIComponent(String(item.whatsapp).replace(/\D/g, ''))}" target="_blank" rel="noopener noreferrer" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-all">
                     💬 WhatsApp Agence
                   </a>
                 ` : ''}
                 ${item.agencyEmail ? `
-                  <a href="mailto:${item.agencyEmail}" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition-all">
+                  <a href="mailto:${encodeURIComponent(String(item.agencyEmail))}" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition-all">
                     ✉️ Écrire
                   </a>
                 ` : ''}
-                <a href="${item.sourceUrl}" target="_blank" rel="noopener noreferrer" class="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition-all inline-flex items-center gap-1.5">
+                <a href="${safeHttpUrl(item.sourceUrl)}" target="_blank" rel="noopener noreferrer" class="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition-all inline-flex items-center gap-1.5">
                   <span>🔗 Annonce source</span>
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
                 </a>
                 ${isLoc ? `
-                  <button onclick="closeDetailModal(); prefillSimulation(${Math.round(item.currentPrice * 180)}, ${item.currentPrice});" class="px-3.5 py-2 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/50 text-indigo-200 text-xs font-semibold transition-all">
+                  <button onclick="closeDetailModal(); prefillSimulation(${Math.round(Number(item.currentPrice || 0) * 180)}, ${Number(item.currentPrice || 0)});" class="px-3.5 py-2 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/50 text-indigo-200 text-xs font-semibold transition-all">
                     📊 Simuler Rentabilité Locative
                   </button>
                 ` : `
-                  <button onclick="closeDetailModal(); prefillSimulation(${item.currentPrice}, ${Math.round(item.currentPrice * 0.0055)});" class="px-3.5 py-2 rounded-xl bg-purple-600/30 hover:bg-purple-600/50 border border-purple-500/50 text-purple-200 text-xs font-semibold transition-all">
+                  <button onclick="closeDetailModal(); prefillSimulation(${Number(item.currentPrice || 0)}, ${Math.round(Number(item.currentPrice || 0) * 0.0055)});" class="px-3.5 py-2 rounded-xl bg-purple-600/30 hover:bg-purple-600/50 border border-purple-500/50 text-purple-200 text-xs font-semibold transition-all">
                     💰 Simuler Cash-Flow
                   </button>
                 `}
@@ -5022,9 +5132,62 @@
       }
     }
 
+    function determinePudZoneLocal(commune, quartier) {
+      const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const c = norm(commune || 'Nouméa');
+      const q = norm(quartier || '');
+      if (c.includes('noum')) {
+        if (['centre', 'moselle', 'artillerie', 'victoire', 'latin'].some(w => q.includes(w))) {
+          return { zone: 'UA', zoneLabel: 'Zone UA • Centre-Ville Historique', vocation: 'Mixité urbaine dense, commerces, bureaux et logements collectifs', hauteurMax: 'R+6 à R+10 (jusqu\'à 32 m)', empriseSol: '80% à 100%', droitsBatir: 'Forte constructibilité en hauteur, pas de retrait obligatoire sur rue', source: 'Zonage PUD indicatif par secteur • Nouméa' };
+        }
+        if (['haut magenta', 'haut-magenta', 'tina', 'portes de fer', 'vallee des colons', 'normandie', 'ouemo', 'riviere salee', 'pk4', 'pk6', 'pk7', 'tuband', 'kamere', 'logicoop', 'mont venus'].some(w => q.includes(w))) {
+          return { zone: 'UC / UD', zoneLabel: 'Zone UC/UD • Résidentiel Calme & Pavillonnaire', vocation: 'Villas individuelles familiales et petits collectifs intégrés', hauteurMax: 'R+1 + combles (7 m à 9 m)', empriseSol: '30% à 35%', droitsBatir: 'Préservation du cadre paysager, coefficient d\'emprise maîtrisé, annexes et piscines autorisées', source: 'Zonage PUD indicatif par secteur • Nouméa' };
+        }
+        if (['baie des citrons', 'anse vata', 'val plaisance', 'trianon', 'motor pool', 'magenta', 'faubourg', 'orphelinat', 'n gea', 'ngea', 'receiving', 'sainte marie'].some(w => q.includes(w))) {
+          return { zone: 'UB', zoneLabel: 'Zone UB • Faubourgs Résidentiels Denses & Balnéaires', vocation: 'Habitat collectif intermédiaire, résidences de standing et villas', hauteurMax: 'R+3 / R+4 (12 m à 15 m)', empriseSol: '45% à 50%', droitsBatir: 'Piscine autorisée, surélévation possible, recul de 3m à 5m des limites séparatives', source: 'Zonage PUD indicatif par secteur • Nouméa' };
+        }
+        if (['ducos', 'numbo', 'doniambo', 'nouville', 'montravel'].some(w => q.includes(w))) {
+          return { zone: 'UE / UI', zoneLabel: 'Zone UE/UI • Pôle Industriel & Tertiaire', vocation: 'Docks industriels, ateliers, commerces de gros et bureaux d\'entreprises', hauteurMax: '12 m à 15 m', empriseSol: '60%', droitsBatir: 'Activités commerciales et artisanales prioritaires, logement de gardiennage uniquement', source: 'Zonage PUD indicatif par secteur • Nouméa' };
+        }
+        return { zone: 'UB / UC', zoneLabel: 'Zone UB/UC • Urbain Mixte Calédonien', vocation: 'Habitat résidentiel et commerces de proximité', hauteurMax: 'R+2 / R+3 (9 m à 12 m)', empriseSol: '40%', droitsBatir: 'Logements collectifs ou maisons individuelles autorisés', source: 'Zonage PUD indicatif par secteur • Nouméa' };
+      }
+      if (c.includes('dumb')) {
+        if (['mer', 'apogoti', 'koutio', 'ville', 'zac panda', 'panda'].some(w => q.includes(w))) {
+          return { zone: 'UB_DUMBEA', zoneLabel: 'Zone UB • Cœur Urbain Dumbéa-sur-Mer / Koutio', vocation: 'Éco-quartier, habitat moderne intermédiaire et commerces', hauteurMax: 'R+3 / R+4 (12 m à 14 m)', empriseSol: '45%', droitsBatir: 'Règlementation environnementale Dumbéa, terrasses et varangues valorisées', source: 'Zonage PUD indicatif par secteur • Dumbéa' };
+        }
+        return { zone: 'UD_DUMBEA', zoneLabel: 'Zone UD • Résidentiel Pavillonnaire Dumbéa', vocation: 'Villas individuelles avec jardin', hauteurMax: 'R+1 (7 m)', empriseSol: '25% à 30%', droitsBatir: 'Parcelles résidentielles calmes', source: 'Zonage PUD indicatif par secteur • Dumbéa' };
+      }
+      if (c.includes('pait')) {
+        return { zone: 'UD_PAITA', zoneLabel: 'Zone UD / 1AU • Résidentiel & Plaine de Païta', vocation: 'Villas individuelles, lotissements récents et propriétés verdoyantes', hauteurMax: 'R+1 (7 m)', empriseSol: '25%', droitsBatir: 'Idéal pour maisons avec grand terrain et dépendances', source: 'Zonage PUD indicatif par secteur • Païta' };
+      }
+      if (c.includes('dore') || c.includes('mont')) {
+        return { zone: 'UD_MONT_DORE', zoneLabel: 'Zone UD • Résidentiel Littoral Mont-Dore', vocation: 'Cadre naturel et balnéaire préservé, villas avec vue mer et jardin', hauteurMax: 'R+1 (7 m)', empriseSol: '25% à 30%', droitsBatir: 'Construction individuelle respectant les marges de recul du littoral', source: 'Zonage PUD indicatif par secteur • Mont-Dore' };
+      }
+      return { zone: 'A / N', zoneLabel: 'Zone Rurale / Naturelle', vocation: 'Terrains de brousse, exploitations agricoles et propriétés naturelles', hauteurMax: 'R+1 (7 m)', empriseSol: '10% à 20%', droitsBatir: 'Constructions liées à l\'usage d\'habitation rurale ou agricole', source: 'Règlement Territorial indicatif NC' };
+    }
+
+    function renderPudCardHtml(p) {
+      return `
+        <div class="p-3 rounded-lg bg-slate-950/80 border border-sky-900/40 space-y-2">
+          <div class="flex items-center justify-between gap-2 text-sky-300 font-bold flex-wrap">
+            <span>${escapeHtmlUi(p.zoneLabel || p.zone || 'Zone PUD')}</span>
+            <span class="text-[10px] text-slate-400 font-normal">${escapeHtmlUi(p.source || 'PUD indicatif')}</span>
+          </div>
+          <p class="text-slate-300">${escapeHtmlUi(p.vocation || '')}</p>
+          <div class="grid grid-cols-2 gap-2 pt-1.5 border-t border-slate-800/60 text-slate-400">
+            <div><strong>Hauteur max :</strong> <span class="text-white">${escapeHtmlUi(p.hauteurMax || 'R+1')}</span></div>
+            <div><strong>Emprise au sol :</strong> <span class="text-white">${escapeHtmlUi(p.empriseSol || '30%')}</span></div>
+          </div>
+          <div class="text-[10.5px] text-emerald-400 pt-1 border-t border-slate-800/40">
+            <strong>Droits à bâtir :</strong> ${escapeHtmlUi(p.droitsBatir || 'Règlementation communale en vigueur')}
+          </div>
+        </div>
+      `;
+    }
+
     function loadPudDetailsForListing(id) {
       const item = listingsData.find(x => x.id === id) || {};
-      const commune = item.commune || '';
+      const commune = item.cadastreCommune || item.commune || '';
       const quartier = item.quartier || '';
       const lat = item.lat || 0;
       const lon = item.lon || 0;
@@ -5041,34 +5204,26 @@
       container.classList.remove('hidden');
       container.innerHTML = `<span class="text-sky-400 font-medium animate-pulse">Chargement des règles d'urbanisme indicatives...</span>`;
 
-      fetch(`${getApiBase()}/api/cadastre/pud-rules?lat=${lat}&lon=${lon}&commune=${encodeURIComponent(commune)}&quartier=${encodeURIComponent(quartier)}`)
-        .then(res => res.json())
+      const applyPud = (p) => {
+        container.innerHTML = renderPudCardHtml(p);
+        if (btn) btn.innerHTML = `<span>Masquer les règles</span><svg class="w-3 h-3 rotate-180" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>`;
+      };
+
+      fetch(`${getApiBase()}/api/cadastre/pud-rules?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&commune=${encodeURIComponent(commune)}&quartier=${encodeURIComponent(quartier)}`)
+        .then(res => {
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (!res.ok || !ct.includes('application/json')) throw new Error('STATIC_MODE');
+          return res.json();
+        })
         .then(data => {
-          if (data.success && data.pud) {
-            const p = data.pud;
-            container.innerHTML = `
-              <div class="p-3 rounded-lg bg-slate-950/80 border border-sky-900/40 space-y-2">
-                <div class="flex items-center justify-between text-sky-300 font-bold">
-                  <span>${p.zoneLabel || p.zone}</span>
-                  <span class="text-[10px] text-slate-400 font-normal">${p.source || 'PUD Officiel'}</span>
-                </div>
-                <p class="text-slate-300">${p.vocation || ''}</p>
-                <div class="grid grid-cols-2 gap-2 pt-1.5 border-t border-slate-800/60 text-slate-400">
-                  <div><strong>Hauteur max :</strong> <span class="text-white">${p.hauteurMax || 'R+1'}</span></div>
-                  <div><strong>Emprise au sol :</strong> <span class="text-white">${p.empriseSol || '30%'}</span></div>
-                </div>
-                <div class="text-[10.5px] text-emerald-400 pt-1 border-t border-slate-800/40">
-                  <strong>Droits à bâtir :</strong> ${p.droitsBatir || 'Règlementation communale en vigueur'}
-                </div>
-              </div>
-            `;
-            if (btn) btn.innerHTML = `<span>Masquer les règles</span><svg class="w-3 h-3 rotate-180" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>`;
+          if (data && data.success && data.pud) {
+            applyPud(data.pud);
           } else {
-            container.innerHTML = `<span class="text-slate-400">Règlementation communale standard en vigueur.</span>`;
+            applyPud(determinePudZoneLocal(commune, quartier));
           }
         })
-        .catch(err => {
-          container.innerHTML = `<span class="text-slate-400">Règlementation d'urbanisme applicable selon le PUD communal.</span>`;
+        .catch(() => {
+          applyPud(determinePudZoneLocal(commune, quartier));
         });
     }
 
@@ -5676,7 +5831,8 @@
         }
       } catch(e) {}
 
-      // 2. Si échec ou hébergement statique (ex: GitHub Pages), interrogation directe de l'API ArcGIS cadastre.gouv.nc (CORS natif)
+      let directFetchFailed = false;
+      // 2. Si échec ou hébergement statique (ex: GitHub Pages), interrogation directe de l'API ArcGIS cadastre.gouv.nc
       if (!geojsonPolygon) {
         try {
           const arcgisUrl = `https://cadastre.gouv.nc/arcgisServices/cadastreV3/cadastre_consult_v333/MapServer/7/query?geometry=${lon}%2C${lat}&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=*&returnGeometry=true&outSR=4326&f=json`;
@@ -5715,12 +5871,22 @@
             parcelInfo = geojsonPolygon.properties;
           }
         } catch(e) {
+          directFetchFailed = true;
           console.warn("Notice fetch direct cadastre.gouv.nc :", e);
         }
       }
 
       if (!geojsonPolygon) {
-        showNotificationToast('Cadastre', 'Aucun contour parcellaire officiel trouvé à cet emplacement immédiat.', 'error', 4500);
+        if (directFetchFailed) {
+          showNotificationToast(
+            '🏛️ Cadastre (Mode Statique)',
+            'Le détourage vectoriel direct est bloqué par CORS depuis GitHub Pages. Activez la couche "🏛️ Cadastre NC" dans la carte pour afficher les limites parcellaires officielles.',
+            'info',
+            6000
+          );
+        } else {
+          showNotificationToast('Cadastre', 'Aucun contour parcellaire officiel trouvé à cet emplacement immédiat.', 'info', 4500);
+        }
         return;
       }
 
@@ -5880,14 +6046,14 @@
         const dropAmount = hasDropped ? (item.initialPrice - item.currentPrice) : 0;
         const dropPercent = (hasDropped && item.initialPrice > 0) ? Math.round((dropAmount / item.initialPrice) * 100) : 0;
 
-        const imgThumb = (item.images && item.images.length > 0 && item.images[0]) ? item.images[0] : (item.image || 'https://images.unsplash.com/photo-1580587771525-78b9dba3b914?auto=format&fit=crop&w=400&q=80');
+        const imgThumb = safeHttpUrl((item.images && item.images.length > 0 && item.images[0]) ? item.images[0] : item.image, 'https://images.unsplash.com/photo-1580587771525-78b9dba3b914?auto=format&fit=crop&w=400&q=80');
 
         const badgeTx = isLoc 
           ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-500/20 text-purple-400 border border-purple-500/30">🔑 LOCATION</span>`
           : `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-sky-500/20 text-sky-400 border border-sky-500/30">🏡 VENTE</span>`;
 
         const badgeTypo = item.roomType 
-          ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-800 text-slate-200 border border-slate-700">${item.roomType}</span>` 
+          ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-800 text-slate-200 border border-slate-700">${escapeHtmlUi(item.roomType)}</span>` 
           : '';
 
         const badgeFurnished = item.isFurnished === true
@@ -5898,7 +6064,7 @@
           ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/30 text-emerald-300 border border-emerald-500/50 flex items-center gap-0.5">📉 -${dropPercent}%</span>`
           : (item.status === 'new' ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-500/30 text-sky-300 border border-sky-500/40">🟢 Nouveau</span>` : '');
 
-        const safeTitle = (item.title || 'Annonce Immobilière').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        const safeTitle = escapeHtmlUi(item.title || 'Annonce Immobilière');
 
         const popupHtml = `
           <div style="width: 250px; font-family: system-ui, -apple-system, sans-serif; font-size: 12px; line-height: 1.4; color: #f8fafc;">
@@ -5913,9 +6079,9 @@
             </div>
             <h4 style="margin: 0 0 4px 0; font-size: 13px; font-weight: 700; color: #ffffff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${safeTitle}">${safeTitle}</h4>
             <div style="color: #94a3b8; font-size: 11px; margin-bottom: 6px; display: flex; align-items: center; gap: 4px;">
-              <span>📍 ${item.commune || 'Grand Nouméa'}</span>
+              <span>📍 ${escapeHtmlUi(item.commune || 'Grand Nouméa')}</span>
               <span>•</span>
-              <span style="color: #38bdf8;">${item.quartier || 'Secteur NC'}</span>
+              <span style="color: #38bdf8;">${escapeHtmlUi(item.quartier || 'Secteur NC')}</span>
             </div>
             <div style="background: rgba(15, 23, 42, 0.7); padding: 6px 8px; border-radius: 6px; border-left: 3px solid ${markerColor}; margin-bottom: 8px;">
               <div style="font-size: 14px; font-weight: 800; color: ${markerColor};">${priceStr} ${isLoc ? '<span style="font-size: 10px; font-weight: normal; color: #cbd5e1;">/mois</span>' : ''}</div>
@@ -5931,8 +6097,8 @@
             </div>
             ${item.precisionBadge ? `
               <div style="font-size: 10px; display: flex; justify-content: space-between; align-items: center; background: rgba(15, 23, 42, 0.7); border: 1px solid ${item.precisionScore >= 80 ? 'rgba(16, 185, 129, 0.4)' : 'rgba(56, 189, 248, 0.25)'}; border-radius: 6px; padding: 3px 6px; margin-bottom: 6px;">
-                <span style="font-weight: 700; color: ${item.precisionScore >= 95 ? '#34d399' : (item.precisionScore >= 80 ? '#60a5fa' : (item.precisionScore >= 65 ? '#c084fc' : '#cbd5e1'))};">${item.precisionBadge}</span>
-                <span style="font-size: 9px; color: #94a3b8;">${item.photoBadge || ''}</span>
+                <span style="font-weight: 700; color: ${item.precisionScore >= 95 ? '#34d399' : (item.precisionScore >= 80 ? '#60a5fa' : (item.precisionScore >= 65 ? '#c084fc' : '#cbd5e1'))};">${escapeHtmlUi(item.precisionBadge)}</span>
+                <span style="font-size: 9px; color: #94a3b8;">${escapeHtmlUi(item.photoBadge || '')}</span>
               </div>
             ` : ''}
             ${(item.isCadastreCertifie === true && item.cadastreNic) ? `
@@ -6821,7 +6987,8 @@
           body: JSON.stringify({ id: listingId, model: model, force_refresh: true })
         });
 
-        if (resp.ok) {
+        const ct = (resp.headers.get('content-type') || '').toLowerCase();
+        if (resp.ok && ct.includes('application/json')) {
           const res = await resp.json();
           const d = res.data;
 
@@ -6864,17 +7031,17 @@
             cCount.textContent = cur + 1;
           }
         } else {
-          showNotificationToast("Erreur", "L'analyse IA n'a pas pu aboutir.", "error");
+          showNotificationToast("Mode Statique", "La ré-analyse IA à la demande nécessite le serveur local Python (server.py). Les fiches publiées sont déjà pré-structurées.", "info", 4500);
           if (btn) {
             btn.disabled = false;
-            btn.innerHTML = `<span>✨</span><span>Réessayer IA</span>`;
+            btn.innerHTML = `<span>✨</span><span>Analyser avec l'IA</span>`;
           }
         }
       } catch (e) {
-        showNotificationToast("Erreur", "Impossible de contacter l'IA : " + e, "error");
+        showNotificationToast("Mode Statique", "La ré-analyse IA à la demande nécessite le serveur local Python (server.py).", "info", 4500);
         if (btn) {
           btn.disabled = false;
-          btn.innerHTML = `<span>✨</span><span>Réessayer IA</span>`;
+          btn.innerHTML = `<span>✨</span><span>Analyser avec l'IA</span>`;
         }
       }
     }
@@ -7134,7 +7301,7 @@
                 ${items.map(it => `
                   <th class="p-3 min-w-[210px] align-top">
                     <div class="relative h-28 rounded-xl overflow-hidden mb-2 border border-slate-800">
-                      <img src="${it.image}" alt="${escapeHtmlUi(it.title)}" class="w-full h-full object-cover">
+                      <img src="${safeHttpUrl(it.image, 'https://images.unsplash.com/photo-1580587771525-78b9dba3b914?auto=format&fit=crop&w=400&q=75')}" alt="${escapeHtmlUi(it.title)}" class="w-full h-full object-cover">
                       <button type="button" onclick="toggleCompare('${escapeHtmlUi(it.id)}'); if(getCompareIds().length>=2) openCompareModal(); else closeCompareModal();" class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-slate-950/80 text-slate-300 hover:text-rose-400 text-[10px] font-bold cursor-pointer">✕</button>
                     </div>
                     <div class="font-bold text-white text-sm line-clamp-2">${escapeHtmlUi(it.title)}</div>
@@ -7156,7 +7323,7 @@
                   <td class="p-3">
                     <div class="flex flex-wrap gap-1.5">
                       <button type="button" onclick="closeCompareModal(); openDetailModal('${escapeHtmlUi(it.id)}')" class="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold cursor-pointer">✨ Fiche</button>
-                      <a href="${escapeHtmlUi(it.sourceUrl || '#')}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold">🔗 Source</a>
+                      <a href="${safeHttpUrl(it.sourceUrl)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold">🔗 Source</a>
                     </div>
                   </td>
                 `).join('')}
@@ -7345,8 +7512,9 @@
     async function loadQualityDashboard(forceReload = false) {
       if (cachedQualityReport && !forceReload) return cachedQualityReport;
       try {
-        let res = await fetch('/api/quality').catch(() => null);
-        if (!res || !res.ok) {
+        let res = await fetch(`${getApiBase()}/api/quality`).catch(() => null);
+        const ct = res ? (res.headers.get('content-type') || '').toLowerCase() : '';
+        if (!res || !res.ok || !ct.includes('application/json')) {
           res = await fetch('./data_quality.json').catch(() => null);
         }
         if (res && res.ok) {
@@ -7381,7 +7549,8 @@
       if (document.getElementById('qualityGateModal')) return;
       const div = document.createElement('div');
       div.id = 'qualityGateModal';
-      div.className = 'hidden fixed inset-0 z-[1200] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto';
+      div.className = 'hidden fixed inset-0 z-[99999] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto';
+      div.style.zIndex = '99999';
       div.innerHTML = `
         <div class="w-full max-w-5xl rounded-2xl bg-slate-900 border border-slate-700/80 shadow-2xl overflow-hidden my-auto">
           <div class="px-6 py-4 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-3 flex-wrap">
@@ -7422,16 +7591,17 @@
       const btn = document.getElementById('btnRunCanaryLive');
       if (btn) { btn.disabled = true; btn.textContent = '⏳ Vérification en direct...'; }
       try {
-        const res = await fetch('/api/quality/canary', { method: 'POST' });
-        if (res.ok) {
+        const res = await fetch(`${getApiBase()}/api/quality/canary`, { method: 'POST' });
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && ct.includes('application/json')) {
           const rep = await loadQualityDashboard(true);
           renderQualityModalContent(rep);
           showNotificationToast('🛡️ Contrôle Live Terminé', 'Les 20 fiches canaris ont été vérifiées en direct contre les sites sources.', 'success', 3500);
         } else {
-          showNotificationToast('Mode Statique', 'Le contrôle live nécessite le serveur local Python (server.py).', 'info', 3000);
+          showNotificationToast('Mode Statique', 'Le contrôle live nécessite le serveur local Python (server.py).', 'info', 3500);
         }
       } catch (e) {
-        showNotificationToast('Mode Statique', 'Le contrôle live nécessite le serveur local Python.', 'info', 3000);
+        showNotificationToast('Mode Statique', 'Le contrôle live nécessite le serveur local Python.', 'info', 3500);
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = '🔎 Lancer Vérification Live (20 fiches)'; }
       }
@@ -7473,7 +7643,7 @@
           <div class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
             <div class="text-[10px] uppercase text-slate-400">Fraîcheur Live Canari</div>
             <div class="text-xl font-black text-sky-400 mt-0.5">${canary ? (canary.freshnessPct + '%') : 'N/A'}</div>
-            <div class="text-[10px] text-slate-400">${canary ? ('Prix exact : ' + canary.priceExactMatchPct + '%') : 'Non exécuté'}</div>
+            <div class="text-[10px] text-slate-400">${canary ? ('Prix exact : ' + (canary.priceExactMatchPct != null ? canary.priceExactMatchPct + '%' : 'N/A')) : 'Non exécuté'}</div>
           </div>
         </div>
 
@@ -7567,7 +7737,7 @@
               ${rep.quarantinedSamples.slice(0, 25).map(q => `
                 <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-950/60 border border-slate-800/80">
                   <div class="min-w-0">
-                    <a href="${escapeHtmlUi(q.sourceUrl || '#')}" target="_blank" rel="noopener noreferrer" class="font-bold text-slate-200 hover:text-sky-400 truncate block">${escapeHtmlUi(q.title || q.id)}</a>
+                    <a href="${safeHttpUrl(q.sourceUrl)}" target="_blank" rel="noopener noreferrer" class="font-bold text-slate-200 hover:text-sky-400 truncate block">${escapeHtmlUi(q.title || q.id)}</a>
                     <span class="text-[10.5px] text-slate-400">${escapeHtmlUi(q.source)} · ${escapeHtmlUi(q.id)} · ${formatPriceXPF(q.currentPrice || 0)}</span>
                   </div>
                   <div class="flex flex-wrap gap-1 justify-end shrink-0">
@@ -7579,6 +7749,35 @@
           </div>
         ` : `<div class="p-4 rounded-xl bg-emerald-950/30 border border-emerald-500/30 text-emerald-300 font-semibold">✅ Aucune annonce en quarantaine P0 — 100 % du catalogue respecte les seuils de production.</div>`}
       `;
+    }
+
+    // =========================================================================
+    // MODALE LÉGALE : MENTIONS LÉGALES (LCEN), CGU, RGPD & LICENCES OPEN DATA
+    // =========================================================================
+    function openLegalModal(tab = 'mentions') {
+      const modal = document.getElementById('legalModal');
+      if (!modal) return;
+      switchLegalTab(tab);
+      modal.classList.remove('hidden');
+    }
+
+    function closeLegalModal() {
+      const modal = document.getElementById('legalModal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    function switchLegalTab(tab) {
+      const tabs = ['mentions', 'cgu', 'rgpd', 'licences'];
+      tabs.forEach(t => {
+        const pane = document.getElementById('legalPane_' + t);
+        const btn = document.getElementById('legalTab_' + t);
+        if (pane) pane.classList.toggle('hidden', t !== tab);
+        if (btn) {
+          btn.className = t === tab
+            ? 'px-3 py-1 rounded-lg font-bold bg-sky-500/20 text-sky-300 border border-sky-500/40 cursor-pointer'
+            : 'px-3 py-1 rounded-lg font-semibold bg-slate-800 text-slate-300 border border-slate-700 cursor-pointer';
+        }
+      });
     }
 
     // =========================================================================

@@ -138,7 +138,7 @@ class TestCadastreSpatialEnrichment:
         enriched = spatial_index.enrich_listing(listing)
 
         assert enriched.get("cadastreNic") is not None
-        assert enriched.get("surfaceEcartStatus") in ("CONFORME", "ECART_MINEUR", "ECART_MAJEUR", "NON_EVALUABLE")
+        assert enriched.get("surfaceEcartStatus") in ("CONFORME", "ECART_MINEUR", "ECART_MAJEUR", "ASSIETTE_FONCIERE", "NON_EVALUABLE")
 
     def test_enrich_without_coordinates(self, spatial_index):
         listing = {

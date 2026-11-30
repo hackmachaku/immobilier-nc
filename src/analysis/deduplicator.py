@@ -359,8 +359,11 @@ def detect_and_annotate_duplicates(listings: List[Dict[str, Any]]) -> List[Dict[
             "price": price,
             "surf_h": surf_h,
             "surf_t": surf_t,
+            "commune": normalize_text(str(item.get("commune") or "")),
             "q": q_norm,
             "tokens": _extract_tokens(desc),
+            "desc_fp": " ".join(normalize_text(desc).split())[:180],
+            "desc_len": len(desc.strip()),
             "synthetic": _is_synthetic_description(desc),
             "lot": _extract_lot_number(f"{title} {desc}"),
             "mandate": _extract_crm_mandate(imgs),
@@ -369,6 +372,7 @@ def detect_and_annotate_duplicates(listings: List[Dict[str, Any]]) -> List[Dict[
             "img": img_url,
             "source": src,
             "rooms": int(item.get("rooms") or 0),
+            "tx": str(item.get("transactionType") or "VENTE"),
         })
 
         bkey = (
@@ -378,6 +382,52 @@ def detect_and_annotate_duplicates(listings: List[Dict[str, Any]]) -> List[Dict[
         )
         buckets[bkey].append(idx)
 
+    # PASS 0 : Empreinte de descriptif riche quasi-identique (résorbe les doublons intra-portail relistés après
+    # baisse de prix, les écarts de catégorie dock/local ou maison/ensemble, et les écarts de parsing surface/pièces)
+    # Garde-fous stricts anti-faux-positifs : jamais de fusion si lot, mandat CRM ou étage explicite diffèrent.
+    fp_buckets: Dict[Tuple[str, str], List[int]] = defaultdict(list)
+    for idx, m in enumerate(meta):
+        if (not m["synthetic"]) and m["price"] > 0 and len(m["desc_fp"]) >= 90 and len(m["tokens"]) >= 10:
+            fp_buckets[(m["tx"], m["desc_fp"][:120])].append(idx)
+
+    for grp in fp_buckets.values():
+        if len(grp) < 2:
+            continue
+        for i in range(len(grp)):
+            ia = grp[i]
+            ma = meta[ia]
+            for j in range(i + 1, len(grp)):
+                ib = grp[j]
+                mb = meta[ib]
+                # Anti-faux-positifs stricts (programmes neufs / lots distincts / étages distincts / mandats distincts)
+                if ma["mandate"] and mb["mandate"] and ma["mandate"] != mb["mandate"]:
+                    continue
+                if ma["lot"] and mb["lot"] and ma["lot"] != mb["lot"]:
+                    continue
+                if ma["floor"] and mb["floor"] and ma["floor"] != mb["floor"]:
+                    continue
+                if ma["q"] and mb["q"] and ma["q"] != mb["q"]:
+                    # N'autoriser un écart de libellé quartier QUE si l'un est générique (= commune) ou inclus dans l'autre
+                    q_generic = (
+                        ma["q"] in (ma["commune"], mb["commune"], "autre", "centre")
+                        or mb["q"] in (ma["commune"], mb["commune"], "autre", "centre")
+                        or ma["q"] in mb["q"]
+                        or mb["q"] in ma["q"]
+                    )
+                    if not q_generic:
+                        continue
+                p_diff = abs(ma["price"] - mb["price"]) / max(ma["price"], mb["price"])
+                if p_diff > 0.18:
+                    continue
+                ta, tb = ma["tokens"], mb["tokens"]
+                u_len = len(ta | tb)
+                if u_len < 10:
+                    continue
+                jacc = len(ta & tb) / u_len
+                if jacc >= 0.80 or (ma["desc_fp"] == mb["desc_fp"] and len(ma["desc_fp"]) >= 120) or (p_diff <= 0.02 and jacc >= 0.65):
+                    union(ia, ib)
+
+    # PASS 1 : Regroupement multi-critères par (transaction, commune, catégorie)
     for indices in buckets.values():
         m_len = len(indices)
         if m_len < 2:
@@ -401,9 +451,9 @@ def detect_and_annotate_duplicates(listings: List[Dict[str, Any]]) -> List[Dict[
                 if ma["rooms"] > 0 and mb["rooms"] > 0 and ma["rooms"] != mb["rooms"]:
                     continue
 
-                # 1. Plafond d'écart de prix : <= 12 % en inter-portails (vérifié plus bas par Jaccard >= 0,75), <= 6 % sinon
+                # 1. Plafond d'écart de prix : <= 15 % si forte similarité / inter-portails, <= 6 % sinon
                 p_diff = abs(pa - pb) / max(pa, pb)
-                if p_diff > (0.12 if is_cross_portal else 0.06):
+                if p_diff > (0.15 if is_cross_portal else 0.15):
                     continue
 
                 # 2. Quartier compatible si les deux sont renseignés
@@ -457,15 +507,20 @@ def detect_and_annotate_duplicates(listings: List[Dict[str, Any]]) -> List[Dict[
                     continue
                 jacc = len(ta & tb) / union_len
 
-                # Écart de prix > 6 % : autorisé UNIQUEMENT en inter-portails avec très haute similarité textuelle (>= 0,75)
+                # Écart de prix > 6 % : autorisé si très haute similarité textuelle (>= 0,75 inter-portails, ou >= 0,85 même agence intra-portail)
+                same_ag_p1 = bool(ma["agency"] and mb["agency"] and ma["agency"] == mb["agency"])
                 if p_diff > 0.06:
                     if is_cross_portal and jacc >= 0.75:
+                        union(ia, ib)
+                    elif (not is_cross_portal) and same_ag_p1 and jacc >= 0.85 and ma["q"] and ma["q"] == mb["q"]:
                         union(ia, ib)
                     continue
 
                 # Intra-portail : exiger seuil plus strict (évite les templates d'agence de résidences neuves)
                 if not is_cross_portal:
-                    if jacc >= 0.78 and p_diff <= 0.01 and ma["q"] and ma["q"] == mb["q"]:
+                    if (jacc >= 0.78 and p_diff <= 0.01 and ma["q"] and ma["q"] == mb["q"]) or (
+                        same_ag_p1 and jacc >= 0.85 and p_diff <= 0.06 and ma["q"] and ma["q"] == mb["q"]
+                    ):
                         union(ia, ib)
                     continue
 

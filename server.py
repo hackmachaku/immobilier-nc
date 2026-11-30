@@ -719,34 +719,47 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                 "PAITA": "Païta",
             }
 
-            # Calcul dynamique des médianes réelles F/m² depuis DuckDB par (transaction, commune, type)
+            # Calcul dynamique des médianes réelles F/m² depuis DuckDB par QUARTIER (puis commune+type, puis commune)
+            from src.reference.geo import normalize_text as _norm_txt
+            quartier_pm2_buckets: Dict[tuple, List[float]] = {}
             sector_pm2_buckets: Dict[tuple, List[float]] = {}
             commune_pm2_buckets: Dict[tuple, List[float]] = {}
             global_pm2_buckets: Dict[str, List[float]] = {"VENTE": [], "LOCATION": []}
             for mrow in records:
                 m_trans = "LOCATION" if "LOCAT" in str(mrow.get("transaction_type") or "").upper() else "VENTE"
                 m_comm = str(mrow.get("commune") or "NOUMEA").upper()
+                m_q = _norm_txt(str(mrow.get("quartier") or ""))
                 m_ptype = str(mrow.get("property_type") or "AUTRE").upper()
+                m_title_low = str(mrow.get("title") or "").lower()
+                if "viager" in m_title_low or "fonds de commerce" in m_title_low:
+                    continue
                 m_price = safe_int(mrow.get("price_xpf"), 0)
                 m_surf = safe_float(mrow.get("surface_terrain_m2"), 0.0) if m_ptype == "TERRAIN" else safe_float(mrow.get("surface_habitable_m2"), 0.0)
                 if m_price > 0 and m_surf > 0:
                     m_pm2 = m_price / m_surf
-                    if m_trans == "LOCATION" and 300 <= m_pm2 <= 6000:
+                    if m_trans == "LOCATION" and 400 <= m_pm2 <= 5500:
+                        if m_q and m_q not in ("secteur caledonien", "secteur", "none", "nan"):
+                            quartier_pm2_buckets.setdefault((m_trans, m_q), []).append(m_pm2)
                         sector_pm2_buckets.setdefault((m_trans, m_comm, m_ptype), []).append(m_pm2)
                         commune_pm2_buckets.setdefault((m_trans, m_comm), []).append(m_pm2)
                         global_pm2_buckets[m_trans].append(m_pm2)
-                    elif m_trans == "VENTE" and m_ptype == "TERRAIN" and 500 <= m_pm2 <= 300_000:
+                    elif m_trans == "VENTE" and m_ptype == "TERRAIN" and 500 <= m_pm2 <= 250_000:
+                        if m_q and m_q not in ("secteur caledonien", "secteur", "none", "nan"):
+                            quartier_pm2_buckets.setdefault((m_trans, m_q, "TERRAIN"), []).append(m_pm2)
                         sector_pm2_buckets.setdefault((m_trans, m_comm, m_ptype), []).append(m_pm2)
-                    elif m_trans == "VENTE" and m_ptype != "TERRAIN" and 60_000 <= m_pm2 <= 1_800_000:
+                    elif m_trans == "VENTE" and m_ptype != "TERRAIN" and 80_000 <= m_pm2 <= 1_200_000:
+                        if m_q and m_q not in ("secteur caledonien", "secteur", "none", "nan"):
+                            quartier_pm2_buckets.setdefault((m_trans, m_q), []).append(m_pm2)
                         sector_pm2_buckets.setdefault((m_trans, m_comm, m_ptype), []).append(m_pm2)
                         commune_pm2_buckets.setdefault((m_trans, m_comm), []).append(m_pm2)
                         global_pm2_buckets[m_trans].append(m_pm2)
 
+            quartier_medians = {k: float(np.median(v)) for k, v in quartier_pm2_buckets.items() if len(v) >= 5}
             sector_medians = {k: float(np.median(v)) for k, v in sector_pm2_buckets.items() if len(v) >= 5}
             commune_medians = {k: float(np.median(v)) for k, v in commune_pm2_buckets.items() if len(v) >= 5}
             global_medians = {
-                "VENTE": float(np.median(global_pm2_buckets["VENTE"])) if global_pm2_buckets["VENTE"] else 330_000.0,
-                "LOCATION": float(np.median(global_pm2_buckets["LOCATION"])) if global_pm2_buckets["LOCATION"] else 1_650.0,
+                "VENTE": float(np.median(global_pm2_buckets["VENTE"])) if global_pm2_buckets["VENTE"] else 305_000.0,
+                "LOCATION": float(np.median(global_pm2_buckets["LOCATION"])) if global_pm2_buckets["LOCATION"] else 1_580.0,
             }
 
             for row in records:
@@ -852,30 +865,42 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                     else ("🤝 Colocation Acceptée" if is_colocation_compatible else None)
                 )
 
-                # Catégorisation pour filtres frontend (APPARTEMENT prioritaire sur vue mer !)
-                is_terrain = prop_type == "TERRAIN"
-                is_commercial = prop_type in ("LOCAL_COMMERCIAL", "BUREAU", "COMMERCE", "IMMEUBLE")
+                # Catégorisation rigoureuse (anti-contradictions parking/coloc/villa en terrain)
+                title_low_cat = title_raw_str.lower()
+                is_parking_only = bool(re.match(r"^(?:location\s+|vente\s+)?(?:place\s+de\s+)?(?:parking|garage|box|stationnement)\b", title_low_cat))
+                is_viager = bool(re.search(r"\bviager\b", f"{title_low_cat} {desc_lower[:400]}"))
+                is_fonds_commerce = bool(re.search(r"\b(?:fonds\s+de\s+commerce|droit\s+au\s+bail|pas[- ]de[- ]porte|cession\s+de\s+bail)\b", f"{title_low_cat} {desc_lower[:300]}"))
+
+                is_terrain = (
+                    prop_type == "TERRAIN"
+                    and not is_parking_only
+                    and not re.search(r"\b(?:villa|maison|appartement|ensemble\s+immobilier|immeuble)\b", title_low_cat)
+                )
+                is_commercial = prop_type in ("LOCAL_COMMERCIAL", "BUREAU", "COMMERCE", "IMMEUBLE") or is_parking_only or is_fonds_commerce
 
                 category = "maison_villa"
                 category_label = "Maison / Villa"
                 if is_dock:
                     category = "dock_industriel"
                     category_label = "Dock Industriel"
+                elif is_parking_only:
+                    category = "local_commercial"
+                    category_label = "Parking / Garage"
                 elif is_terrain:
                     category = "terrain"
                     category_label = "Terrain"
                 elif is_commercial:
                     category = "local_commercial"
-                    category_label = "Local Professionnel & Bureau"
+                    category_label = "Fonds de Commerce" if is_fonds_commerce else "Local Professionnel & Bureau"
+                elif is_colocation_dedicated:
+                    category = "appartement"
+                    category_label = "Colocation"
                 elif prop_type == "APPARTEMENT":
                     category = "appartement"
                     category_label = "Appartement"
                 elif has_sea_view:
                     category = "maison_riviere_mer"
                     category_label = "Villa Vue Mer & Lagon"
-                elif is_colocation_dedicated and prop_type in ("AUTRE", ""):
-                    category = "appartement"
-                    category_label = "Colocation"
 
                 commune_enum = str(row.get("commune") or "NOUMEA").upper()
                 commune_raw = COMMUNE_MAP.get(commune_enum, commune_enum.replace("_", "-").title())
@@ -906,11 +931,26 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                 if surf_var <= 0 and merged_tech_specs.get("surface_terrasse_m2"):
                     surf_var = safe_float(merged_tech_specs.get("surface_terrasse_m2"), 0.0)
 
+                # Garde-fou anti-surface aberrante (ex: Maison F5 34 m² = 34 ares mal parsés, ou villa 1000 m² hab = terrain)
+                raw_rooms_guard = safe_int(row.get("rooms"), 0)
+                if not is_terrain and surf_hab > 0:
+                    if raw_rooms_guard >= 4 and surf_hab < 50.0 and category in ("maison_villa", "maison_riviere_mer", "appartement"):
+                        surf_hab = 0.0
+                    elif category in ("maison_villa", "maison_riviere_mer") and surf_hab > 650.0:
+                        if surf_ter <= 0:
+                            surf_ter = surf_hab
+                        surf_hab = 0.0
+
                 init_price_xpf = safe_int(row.get("initial_price_xpf"), 0)
                 if init_price_xpf <= 0:
                     init_price_xpf = price_xpf
+                # Purger les glitches historiques kXPF/XPF (facteur >= 5x ou <= 0.2x) qui produisaient +99 900% / -99.9%
+                if price_xpf > 0 and init_price_xpf > 0:
+                    ratio_init = init_price_xpf / price_xpf
+                    if ratio_init >= 5.0 or ratio_init <= 0.2:
+                        init_price_xpf = price_xpf
 
-                # Date de publication d'origine et calcul réel de daysOnMarket (calculé avant le verdict)
+                # Date de publication d'origine & garde-fou dates CRM recyclées sur locations (> 365j -> utiliser first_seen_at)
                 pub_time = row.get("published_at")
                 first_seen = row.get("first_seen_at")
                 scraped_time = row.get("scraped_at")
@@ -923,36 +963,52 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                         ref_ts = pd.to_datetime(ref_time).tz_localize(None) if getattr(ref_time, "tzinfo", None) else pd.to_datetime(ref_time)
                         now_ts = pd.Timestamp.now().tz_localize(None)
                         days_on_market = max(1, (now_ts - ref_ts).days)
-                        date_added_str = ref_ts.strftime("%Y-%m-%d")
+                        # Sur les locations CRM (ex: Netty/Apimo recyclés depuis 2019), basculer sur first_seen_at / scraped_at si > 365j
+                        if is_location and days_on_market > 365:
+                            fb_time = first_seen if pd.notna(first_seen) else scraped_time
+                            if pd.notna(fb_time):
+                                fs_ts = pd.to_datetime(fb_time).tz_localize(None) if getattr(fb_time, "tzinfo", None) else pd.to_datetime(fb_time)
+                                days_on_market = min(max(1, (now_ts - fs_ts).days), 365)
+                                date_added_str = fs_ts.strftime("%Y-%m-%d")
+                            else:
+                                days_on_market = 365
+                        else:
+                            date_added_str = ref_ts.strftime("%Y-%m-%d")
                     except Exception:
                         days_on_market = 1
 
-                # Verdict marché basé sur les médianes réelles calculées en DuckDB
+                # Verdict marché basé en priorité sur la MÉDIANE DU QUARTIER (puis commune+type, puis commune)
+                q_norm_med = _norm_txt(quartier)
+                q_med_key = (transaction_type, q_norm_med, "TERRAIN") if is_terrain else (transaction_type, q_norm_med)
                 avg_price_m2_sector = round(
-                    sector_medians.get((transaction_type, commune_enum, prop_type))
+                    quartier_medians.get(q_med_key)
+                    or sector_medians.get((transaction_type, commune_enum, prop_type))
                     or commune_medians.get((transaction_type, commune_enum))
-                    or global_medians.get(transaction_type, 330_000.0 if not is_location else 1_650.0)
+                    or global_medians.get(transaction_type, 305_000.0 if not is_location else 1_580.0)
                 )
                 drop_pct_real = ((init_price_xpf - price_xpf) / init_price_xpf * 100.0) if (init_price_xpf > price_xpf > 0) else 0.0
+                if drop_pct_real >= 60.0:
+                    init_price_xpf = price_xpf
+                    drop_pct_real = 0.0
 
                 if is_location:
-                    price_m2 = round(price_xpf / surf_hab, 1) if surf_hab > 0 else 0.0
-                    target_low = int(price_xpf * 0.95)
-                    target_high = price_xpf
-                    if surf_hab > 0 and avg_price_m2_sector > 0 and price_m2 <= avg_price_m2_sector * 0.85:
+                    price_m2 = round(price_xpf / surf_hab, 1) if (surf_hab > 0 and not is_parking_only) else 0.0
+                    target_low = None
+                    target_high = None
+                    if price_m2 > 0 and avg_price_m2_sector > 0 and price_m2 <= avg_price_m2_sector * 0.85:
                         verdict = "OPPORTUNITE"
-                        verdict_badge = "🔑 Loyer Sous Médiane Secteur"
-                    elif (surf_hab > 0 and avg_price_m2_sector > 0 and price_m2 >= avg_price_m2_sector * 1.15) or days_on_market >= 90:
-                        verdict = "A_NEGOCIER"
-                        verdict_badge = "📉 Loyer à Négocier"
+                        verdict_badge = "🔑 Sous la Médiane Secteur"
+                    elif price_m2 > 0 and avg_price_m2_sector > 0 and price_m2 >= avg_price_m2_sector * 1.18:
+                        verdict = "AU_DESSUS"
+                        verdict_badge = "📊 Au-dessus de la Médiane Secteur"
                     else:
                         verdict = "CONFORME"
-                        verdict_badge = "⚖️ Loyer Conforme au Marché"
-                    analysis_title = f"Location analysée • Secteur {commune_raw} ({quartier})"
+                        verdict_badge = "⚖️ Loyer Dans la Médiane Secteur"
+                    analysis_title = f"Location analysée • {quartier}"
                     analysis_context = (
                         f"Loyer mensuel de {price_xpf:,.0f} F CFP/mois (soit {price_m2:,.0f} F/m²/mois pour {surf_hab:.0f} m² vs médiane secteur {avg_price_m2_sector:,.0f} F/m²)."
-                        if surf_hab > 0
-                        else f"Loyer mensuel affiché de {price_xpf:,.0f} F CFP/mois sur le secteur {commune_raw} (surface habitable non précisée)."
+                        if price_m2 > 0
+                        else f"Loyer mensuel affiché de {price_xpf:,.0f} F CFP/mois ({quartier} — surface habitable non précisée)."
                     )
                     analysis_levers = [
                         f"Surface habitable déclarée : {surf_hab:.0f} m²." if surf_hab > 0 else "Surface habitable exacte à confirmer avec le bailleur lors de la visite.",
@@ -960,27 +1016,53 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                         "Conditions du bail : vérifier le dépôt de garantie, l'état des lieux et la durée du préavis."
                     ]
                 else:
-                    if is_terrain:
+                    if is_viager or is_fonds_commerce or is_parking_only:
+                        price_m2 = 0.0
+                    elif is_terrain:
                         price_m2 = round(price_xpf / surf_ter, 0) if surf_ter > 0 else 0.0
                     else:
-                        price_m2 = round(price_xpf / surf_hab, 0) if surf_hab > 0 else safe_float(row.get("prix_m2_habitable_xpf"), 0.0)
-                    target_low = int(price_xpf * 0.92)
-                    target_high = int(price_xpf * 0.97)
-                    if (price_m2 > 0 and avg_price_m2_sector > 0 and price_m2 <= avg_price_m2_sector * 0.85) or drop_pct_real >= 10.0:
+                        price_m2 = round(price_xpf / surf_hab, 0) if surf_hab > 0 else 0.0
+
+                    # Fourchette indicative calculée UNIQUEMENT depuis les comparables réels du secteur (jamais hardcodée 0.92/0.97)
+                    ref_surf = surf_ter if is_terrain else surf_hab
+                    if price_m2 > 0 and ref_surf > 0 and avg_price_m2_sector > 0 and not (is_viager or is_fonds_commerce or is_parking_only):
+                        ref_est = ref_surf * avg_price_m2_sector
+                        target_low = int(round(max(price_xpf * 0.78, min(price_xpf * 0.98, ref_est * 0.92)) / 100_000.0) * 100_000)
+                        target_high = int(round(max(target_low + 200_000, min(price_xpf * 1.02, ref_est * 1.02)) / 100_000.0) * 100_000)
+                    else:
+                        target_low = None
+                        target_high = None
+
+                    if is_viager:
+                        verdict = "CONFORME"
+                        verdict_badge = "⚖️ Vente en Viager (bouquet + rente)"
+                    elif is_fonds_commerce:
+                        verdict = "CONFORME"
+                        verdict_badge = "🏪 Cession / Fonds de Commerce"
+                    elif (price_m2 > 0 and avg_price_m2_sector > 0 and price_m2 <= avg_price_m2_sector * 0.85) or drop_pct_real >= 10.0:
                         verdict = "OPPORTUNITE"
-                        verdict_badge = "🚀 Sous la Médiane Marché"
-                    elif (price_m2 > 0 and avg_price_m2_sector > 0 and price_m2 >= avg_price_m2_sector * 1.15) or days_on_market >= 90:
+                        verdict_badge = "🚀 Sous la Médiane Quartier"
+                    elif price_m2 > 0 and avg_price_m2_sector > 0 and (
+                        price_m2 >= avg_price_m2_sector * 1.18
+                        or (price_m2 >= avg_price_m2_sector * 1.05 and days_on_market >= 120)
+                    ):
                         verdict = "A_NEGOCIER"
-                        verdict_badge = "📉 Marge de Négociation"
+                        verdict_badge = "📊 Au-dessus de la Médiane Quartier"
                     else:
                         verdict = "CONFORME"
-                        verdict_badge = "⚖️ Prix Conforme au Marché"
-                    analysis_title = f"Offre d'achat analysée • Secteur {commune_raw} ({quartier})"
-                    if is_terrain:
+                        verdict_badge = "⚖️ Prix Dans la Médiane Quartier"
+                    analysis_title = f"Offre d'achat analysée • {quartier}"
+                    if is_viager:
+                        analysis_context = f"Vente en viager affichée à {price_xpf:,.0f} F CFP (bouquet). Ne pas comparer au prix/m² classique sans intégrer la rente et la valeur occupée."
+                        analysis_levers = [
+                            "Vérifier le montant de la rente mensuelle, son indexation et l'âge du crédirentier.",
+                            "Confirmer la répartition des charges et gros travaux (art. 606 Code civil) chez le notaire.",
+                        ]
+                    elif is_terrain:
                         analysis_context = (
                             f"Terrain en vente : {price_m2:,.0f} F/m² de foncier pour {surf_ter:,.0f} m² ({surf_ter/100:.1f} ares) vs médiane secteur {avg_price_m2_sector:,.0f} F/m²."
-                            if surf_ter > 0
-                            else f"Terrain en vente sur le secteur {commune_raw} ({quartier}). Surface parcellaire exacte à vérifier au Cadastre NC."
+                            if price_m2 > 0
+                            else f"Terrain en vente ({quartier}). Surface parcellaire exacte à vérifier au Cadastre NC."
                         )
                         analysis_levers = [
                             f"Surface foncière déclarée : {surf_ter:,.0f} m² ({surf_ter/100:.1f} ares)." if surf_ter > 0 else "Contenance cadastrale exacte à vérifier sur cadastre.gouv.nc.",
@@ -990,8 +1072,8 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                     elif is_dock or is_commercial:
                         analysis_context = (
                             f"Actif professionnel en vente : {price_m2:,.0f} F/m² pour {surf_hab:.0f} m² (médiane secteur {avg_price_m2_sector:,.0f} F/m²)."
-                            if surf_hab > 0
-                            else f"Actif professionnel en vente sur le secteur {commune_raw} ({quartier})."
+                            if price_m2 > 0
+                            else f"Actif professionnel en vente ({quartier})."
                         )
                         analysis_levers = [
                             f"Surface professionnelle : {surf_hab:.0f} m²." if surf_hab > 0 else "Surface utile et hauteur sous plafond à confirmer sur place.",
@@ -1001,24 +1083,24 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                     elif prop_type == "APPARTEMENT":
                         analysis_context = (
                             f"Appartement en vente : {price_m2:,.0f} F/m² pour {surf_hab:.0f} m² (médiane secteur {avg_price_m2_sector:,.0f} F/m²)."
-                            if surf_hab > 0
-                            else f"Appartement en vente sur le secteur {commune_raw} ({quartier}). Surface habitable non précisée."
+                            if price_m2 > 0
+                            else f"Appartement en vente ({quartier}). Surface habitable non précisée."
                         )
                         analysis_levers = [
                             f"Surface habitable déclarée : {surf_hab:.0f} m²." if surf_hab > 0 else "Surface habitable (hors varangue) à vérifier lors de la visite.",
                             "Demander les 3 derniers PV d'assemblée générale, le montant des charges et les travaux votés en copropriété.",
-                            "Marge de négociation usuelle sur le secteur : entre -4% et -8%."
+                            "Comparer avec les ventes comparables récentes du même quartier."
                         ]
                     else:
                         analysis_context = (
                             f"Bien en vente : {price_m2:,.0f} F/m² pour {surf_hab:.0f} m² habitables (médiane secteur {avg_price_m2_sector:,.0f} F/m²)."
-                            if surf_hab > 0
-                            else f"Bien en vente sur le secteur {commune_raw} ({quartier}). Surface habitable non précisée."
+                            if price_m2 > 0
+                            else f"Bien en vente ({quartier}). Surface habitable non précisée."
                         )
                         analysis_levers = [
                             f"Surface habitable déclarée : {surf_hab:.0f} m²." if surf_hab > 0 else "Surface habitable exacte à vérifier lors de la visite.",
                             "Vérifier l'état de la toiture, de la charpente, de l'assainissement et les conformités de construction.",
-                            "Marge de négociation usuelle sur le secteur : entre -4% et -8%."
+                            "Comparer avec les ventes comparables récentes du même quartier."
                         ]
 
                 # Statut : Baisses de prix prioritaires, puis Nouveau (<=7j), puis Stable
@@ -1047,10 +1129,18 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                     for h in raw_hist:
                         ev_type = str(h.get("event_type") or "").upper()
                         h_price = safe_int(h.get("price_xpf"), price_xpf)
+                        # Filtrer les points historiques corrompus par un bug d'échelle (x1000 / /1000 -> +99 900% ou -99.9%)
+                        if price_xpf > 0 and h_price > 0:
+                            h_ratio = h_price / price_xpf
+                            if h_ratio >= 5.0 or h_ratio <= 0.2:
+                                continue
                         h_rec = h.get("recorded_at")
                         h_date = pd.to_datetime(h_rec).strftime("%d/%m/%Y") if pd.notna(h_rec) else "Récemment"
                         chg_xpf = safe_int(h.get("price_change_xpf"), 0)
                         chg_pct = safe_float(h.get("price_change_pct"), 0.0)
+                        # Éviter d'afficher une fausse variation extrême (> +50% ou < -60%) issue d'une ligne corrompue précédente
+                        if abs(chg_pct) > 60.0 or (chg_pct > 50.0 and "INCREASE" in ev_type):
+                            ev_type = "OBSERVATION"
 
                         chg_str = f"{abs(chg_xpf)/1e6:.1f}M F" if abs(chg_xpf) >= 1_000_000 else f"{abs(chg_xpf):_d} F".replace("_", " ")
 
@@ -1070,6 +1160,13 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                         })
 
                     # Éviter les doublons de prix identiques dans la chronologie
+                    if not price_history:
+                        pub_fmt = pd.to_datetime(ref_time).strftime("%d/%m/%Y") if pd.notna(ref_time) else "Publication"
+                        price_history.append({
+                            "date": pub_fmt,
+                            "price": price_xpf,
+                            "label": f"{'Loyer initial' if is_location else 'Prix initial'} sur {row.get('source')}"
+                        })
                     if len(price_history) == 1:
                         # Si un seul événement initial, indiquer que l'offre est toujours active et stable
                         last_h_date = price_history[-1]["date"]
@@ -1337,9 +1434,9 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
 
                 final_agency_phone = final_agency_phone or "Non renseigné"
 
-                display_title = title_raw_str
-                if display_title.lower() == "colocation":
-                    display_title = f"Colocation à {commune_raw}" + (f" ({quartier})" if quartier and quartier != "Secteur Calédonien" else "")
+                display_title = " ".join(title_raw_str.split())
+                if display_title.lower() in ("colocation", "location", "vente"):
+                    display_title = f"{category_label} ({transaction_label}) à {commune_raw}" + (f" ({quartier})" if quartier and quartier != "Secteur Calédonien" else "")
 
                 listings.append({
                     "id": str(row.get("id")),
@@ -1403,10 +1500,14 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                     "targetPriceHigh": target_high,
                     "priceM2": price_m2,
                     "avgPriceM2Sector": avg_price_m2_sector,
-                    "marketTension": "Forte attractivité sur le secteur",
+                    "marketTension": (
+                        "Marché Grand Nouméa — demande sélective"
+                        if commune_enum in ("NOUMEA", "DUMBEA", "MONT_DORE", "PAITA")
+                        else "Marché Brousse & Provinces — liquidité modérée"
+                    ),
                     "source": str(row.get("source")),
                     "sourceUrl": str(row.get("url")),
-                    "agencyName": clean_agency_name,
+                    "agencyName": clean_agency_name.replace("\\'", "'"),
                     "agencyPhone": final_agency_phone,
                     "agencyEmail": real_agency_email,
                     "agencyHours": real_agency_hours,
@@ -1600,12 +1701,14 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                 "contenance": contenance_str,
                 "polygon": geojson_feature
             }
+            if len(PARCEL_POLYGON_CACHE) >= 2000:
+                PARCEL_POLYGON_CACHE.clear()
             PARCEL_POLYGON_CACHE[cache_key] = res
             return self._send_json(res)
 
         except Exception as e:
             logger.warning(f"Erreur parcel polygon : {e}")
-            return self._send_json({"success": False, "error": str(e)}, status_code=500)
+            return self._send_json({"success": False, "error": "Service cadastre temporairement indisponible"}, status_code=500)
 
     def handle_get_pud_rules(self):
         """
@@ -1744,8 +1847,9 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
             self._send_json({"success": False, "error": str(e)}, status_code=500)
 
     def handle_get_agencies(self):
-        """Renvoie l'annuaire des 52 agences calédoniennes enrichi des comptes réels en base DuckDB."""
+        """Renvoie l'annuaire professionnel des agences immobilières NC enrichi des comptes réels en base DuckDB."""
         try:
+            from src.reference.geo import normalize_text as _norm_ag
             db = PropertyDatabase(read_only=True)
             df = db.query("""
                 SELECT 
@@ -1760,18 +1864,28 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                 GROUP BY agency_name
             """)
 
-            db_agency_stats = {}
+            db_agency_stats: Dict[str, Dict[str, Any]] = {}
             for _, r in df.iterrows():
-                ag_name_raw = str(r["agency_name"]).strip()
-                if ag_name_raw and ag_name_raw.lower() not in ("none", "nan"):
-                    db_agency_stats[ag_name_raw.lower()] = {
-                        "name_in_db": ag_name_raw,
-                        "total": int(r["count_total"]),
-                        "ventes": int(r["count_ventes"]),
-                        "locations": int(r["count_locations"]),
-                        "source": str(r["primary_source"]),
-                        "last_scraped": str(r["last_scraped"])[:16] if r["last_scraped"] else "",
-                    }
+                ag_raw = str(r["agency_name"] or "").replace("\\'", "'").replace("’", "'").strip()
+                ag_clean = normalize_agency_name(ag_raw)
+                ag_key = _norm_ag(ag_clean)
+                if not ag_key or ag_key in ("none", "nan"):
+                    ag_key = "particulier"
+                    ag_clean = "Particuliers & Mandataires Indépendants"
+                entry = db_agency_stats.setdefault(ag_key, {
+                    "name_in_db": ag_clean,
+                    "total": 0,
+                    "ventes": 0,
+                    "locations": 0,
+                    "source": str(r["primary_source"] or "immonc"),
+                    "last_scraped": "",
+                })
+                entry["total"] += int(r["count_total"])
+                entry["ventes"] += int(r["count_ventes"])
+                entry["locations"] += int(r["count_locations"])
+                ls = str(r["last_scraped"])[:16] if r["last_scraped"] else ""
+                if ls > entry["last_scraped"]:
+                    entry["last_scraped"] = ls
 
             matched_db_keys = set()
             agencies_list = []
@@ -1780,23 +1894,17 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                 total_c = 0
                 ventes_c = 0
                 locs_c = 0
-                primary_source = "Fédération immobilier.nc"
+                primary_source = "Portails NC"
                 last_scraped = ""
 
-                # Recherche de correspondances dans les statistiques réelles (sans double-comptage)
-                ag_name_lower = ag["name"].lower()
+                ag_norm = _norm_ag(ag["name"])
+                alias_norms = [_norm_ag(a) for a in ag.get("aliases", []) if len(a) >= 4]
                 for db_k, db_val in db_agency_stats.items():
                     if db_k in matched_db_keys:
                         continue
-                    is_match = False
-                    if db_k == ag_name_lower:
-                        is_match = True
-                    else:
-                        for alias in ag.get("aliases", []):
-                            if len(alias) >= 4 and (alias in db_k or db_k in alias):
-                                is_match = True
-                                break
-
+                    is_match = (db_k == ag_norm) or (len(ag_norm) >= 6 and ag_norm in db_k) or any(
+                        an and (an == db_k or (len(an) >= 5 and an in db_k)) for an in alias_norms
+                    )
                     if is_match:
                         total_c += db_val["total"]
                         ventes_c += db_val["ventes"]
@@ -1820,17 +1928,43 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                     "last_scraped": last_scraped,
                 })
 
-            # Ajout des agences / négociateurs présents en base mais hors des 52 prédéfinies
+            # Filtrer strictement les agences professionnelles hors liste des 52 (aucun particulier/prénom dans l'annuaire pro !)
+            _PRO_AGENCY_RE = re.compile(
+                r"\b(?:immo(?:bilier[es]?)?|agence|cabinet|gestion|syndic|foncier[es]?|patrimoine|"
+                r"habitat|transaction|courtage|realty|properties|notaire|[eé]tude|promoteur|promotion|"
+                r"sarl|sas|eurl|scp|sci|groupe|consulting|conseil|fnaim|snpi|cnaim|century|orpi|lafor[eê]t|guy\s+hoquet)\b",
+                re.IGNORECASE,
+            )
+            part_tot = 0
+            part_v = 0
+            part_l = 0
+            part_last = ""
+
             import hashlib
             for db_k, db_val in db_agency_stats.items():
-                if db_k not in matched_db_keys and db_val["name_in_db"] != " ":
+                if db_k in matched_db_keys:
+                    continue
+                nm = str(db_val["name_in_db"] or "").strip()
+                is_part = (
+                    not nm
+                    or "particulier" in db_k
+                    or "inconnu" in db_k
+                    or not _PRO_AGENCY_RE.search(nm)
+                )
+                if is_part:
+                    part_tot += db_val["total"]
+                    part_v += db_val["ventes"]
+                    part_l += db_val["locations"]
+                    if db_val["last_scraped"] > part_last:
+                        part_last = db_val["last_scraped"]
+                else:
                     slug_hash = hashlib.md5(db_k.encode("utf-8")).hexdigest()[:6]
                     agencies_list.append({
-                        "id": "extra_" + re.sub(r"[^a-z0-9]", "_", db_k)[:15] + "_" + slug_hash,
-                        "name": db_val["name_in_db"],
-                        "website": f"https://www.immobilier.nc",
+                        "id": "pro_" + re.sub(r"[^a-z0-9]", "_", db_k)[:15] + "_" + slug_hash,
+                        "name": nm,
+                        "website": "https://www.immobilier.nc",
                         "city": "Nouvelle-Calédonie",
-                        "logo_text": db_val["name_in_db"][:3].upper(),
+                        "logo_text": nm[:3].upper(),
                         "badge_color": "slate",
                         "total_listings": db_val["total"],
                         "count_ventes": db_val["ventes"],
@@ -1839,6 +1973,22 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                         "primary_source": db_val["source"],
                         "last_scraped": db_val["last_scraped"],
                     })
+
+            if part_tot > 0:
+                agencies_list.append({
+                    "id": "particuliers_mandataires_nc",
+                    "name": "Particuliers & Mandataires Indépendants",
+                    "website": "https://www.immonc.com",
+                    "city": "Nouvelle-Calédonie",
+                    "logo_text": "IND",
+                    "badge_color": "emerald",
+                    "total_listings": part_tot,
+                    "count_ventes": part_v,
+                    "count_locations": part_l,
+                    "status": "active",
+                    "primary_source": "Multi-portails NC",
+                    "last_scraped": part_last,
+                })
 
             # Trier : les agences avec annonces actives en premier par volume décroissant
             agencies_list.sort(key=lambda x: (-x["total_listings"], x["name"]))

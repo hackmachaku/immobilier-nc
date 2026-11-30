@@ -40,6 +40,25 @@ HEADERS_YATOO = {
 YATOO_URL = "https://australia-southeast1-yatoo-nc.cloudfunctions.net/api"
 
 
+def _extract_price_from_html(raw_html: str, src: str = "immonc", db_price: int = 0) -> Optional[int]:
+    """Extrait le prix XPF en direct depuis le HTML d'une fiche portail (ex: immo.nc)."""
+    if not raw_html:
+        return None
+    m_pr = re.search(r'class=["\'][^"\']*(?:venderprice|prix|price)[^"\']*["\'][^>]*>(.*?)</', raw_html, re.I | re.S)
+    if m_pr:
+        digs = re.sub(r"[^\d]", "", m_pr.group(1))
+        if digs and 10_000 <= int(digs) <= 2_000_000_000:
+            return int(digs)
+    m_xpf = re.search(r"(\d{1,3}(?:[\s\u00a0\u202f.]\d{3})+)\s*(?:F\s*CFP|XPF|F\b)", raw_html, re.I)
+    if m_xpf:
+        digs = re.sub(r"[^\d]", "", m_xpf.group(1))
+        if digs and 10_000 <= int(digs) <= 2_000_000_000:
+            return int(digs)
+    if db_price > 0 and str(db_price) in re.sub(r"[\s\u00a0\u202f.]", "", raw_html):
+        return db_price
+    return None
+
+
 def _verify_one_live(item: Dict[str, Any]) -> Dict[str, Any]:
     lid = str(item.get("id") or "")
     src = str(item.get("source") or "").lower()
@@ -102,13 +121,11 @@ def _verify_one_live(item: Dict[str, Any]) -> Dict[str, Any]:
                 live_desc = det.get("full_description") or ""
                 if live_desc:
                     res["descRatio"] = round(min(2.0, db_desc_len / max(1, len(live_desc))), 2)
-                # Prix live dans HTML
-                m_pr = re.search(r'class=["\'][^"\']*venderprice[^"\']*["\'][^>]*>(.*?)</', raw_html, re.I | re.S)
-                if m_pr:
-                    digs = re.sub(r"[^\d]", "", m_pr.group(1))
-                    if digs and int(digs) >= 10_000:
-                        res["livePrice"] = int(digs)
-                        res["priceMatch"] = (int(digs) == db_price)
+                # Prix live dans HTML ImmoNC (venderprice ou bloc prix standard XPF / F CFP)
+                live_p_val = _extract_price_from_html(raw_html, src, db_price)
+                if live_p_val is not None:
+                    res["livePrice"] = live_p_val
+                    res["priceMatch"] = (live_p_val == db_price)
                 res["status"] = "OK" if res["priceMatch"] is not False else "PRICE_DRIFT"
                 return res
 
@@ -169,7 +186,7 @@ def run_canary_verification(
         desc_checked = [c for c in sub if c["descRatio"] is not None]
         desc_ok = sum(1 for c in desc_checked if c["descRatio"] >= 0.80)
         failures = sum(1 for c in sub if c["status"] in ("PRICE_DRIFT", "ERROR"))
-        is_drift = failures >= 2
+        is_drift = failures >= 2 or (online_n >= 3 and len(pm_checked) == 0)
         if is_drift:
             drift_portals.append(src)
         by_portal_summary[src] = {
@@ -177,8 +194,8 @@ def run_canary_verification(
             "online": online_n,
             "expired404": expired_n,
             "freshnessPct": round(online_n / len(sub) * 100, 1),
-            "priceMatchPct": round(pm_ok / len(pm_checked) * 100, 1) if pm_checked else 100.0,
-            "descFidelityPct": round(desc_ok / len(desc_checked) * 100, 1) if desc_checked else 100.0,
+            "priceMatchPct": round(pm_ok / len(pm_checked) * 100, 1) if pm_checked else None,
+            "descFidelityPct": round(desc_ok / len(desc_checked) * 100, 1) if desc_checked else None,
             "selectorDrift": is_drift,
         }
 
@@ -192,7 +209,7 @@ def run_canary_verification(
         "totalChecked": total_checked,
         "onlineCount": total_online,
         "freshnessPct": round(total_online / total_checked * 100, 1) if total_checked else 0.0,
-        "priceExactMatchPct": round(pm_all_ok / len(pm_all) * 100, 1) if pm_all else 100.0,
+        "priceExactMatchPct": round(pm_all_ok / len(pm_all) * 100, 1) if pm_all else None,
         "selectorDriftPortals": drift_portals,
         "byPortal": by_portal_summary,
         "samples": checks,
