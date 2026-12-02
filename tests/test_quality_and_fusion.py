@@ -353,9 +353,11 @@ def test_quality_gate_cadastre_invariants_and_referential_freshness():
         "agencyPhone": "24.10.10",
     }
     _pub, _quar, rep = run_quality_gate([bad_item])
+    blocks = " ".join(rep.get("blockReasons") or [])
     warns = " ".join(rep.get("warnReasons") or [])
-    assert "CADASTRE_REFIL_FAKE_META" in warns
-    assert "CADASTRE_VILLA_COPRO_FP" in warns
+    assert rep["gateStatus"] == "BLOCK"
+    assert "CADASTRE_REFIL_FAKE_META" in blocks
+    assert "CADASTRE_VILLA_COPRO_FP" in blocks
     assert "CADASTRE_LOTISS_MISSING" in warns
     assert rep["cadastreCoverage"]["invariants"]["fakeRefilMetaCount"] == 1
     assert rep["cadastreCoverage"]["invariants"]["villaCoproFpCount"] == 1
@@ -554,6 +556,107 @@ def test_canary_immonc_price_extraction_and_drift_guard():
     assert _extract_price_from_html(sample_html, "immo.nc") == 42500000
     fallback_html = "<p>Prix de vente : 185 000 XPF / mois</p>"
     assert _extract_price_from_html(fallback_html, "immo.nc") == 185000
+
+
+def test_fail_closed_export_and_per_portal_amputation_block(tmp_path):
+    """L'export doit bloquer sur gateStatus absent/vide (FAIL-CLOSED) et sur amputation >40% d'un portail."""
+    import json
+    from export_static_data import validate_staging_quality_gate
+
+    # 1. Fichier manquant ou gateStatus vide -> BLOCK (jamais PASS par défaut)
+    ok_missing, st_missing, _ = validate_staging_quality_gate(tmp_path / "missing.json")
+    assert ok_missing is False and st_missing == "BLOCK"
+
+    empty_q = tmp_path / "data_quality.staging.json"
+    empty_q.write_text('{"success": true, "data": {}}', encoding="utf-8")
+    ok_empty, st_empty, _ = validate_staging_quality_gate(empty_q)
+    assert ok_empty is False and st_empty == "BLOCK"
+
+    # 2. Amputation d'un portail (>40% perte vs N-1) -> BLOCK
+    prev_snap = tmp_path / "prev_listings.json"
+    prev_items = [
+        {"id": f"immo_{i}", "source": "immobilier.nc"} for i in range(40)
+    ] + [
+        {"id": f"yat_{i}", "source": "yatoo.nc"} for i in range(40)
+    ]
+    prev_snap.write_text(json.dumps({"count": 80, "data": prev_items}), encoding="utf-8")
+
+    # Simuler la disparition totale de yatoo.nc (0/40) alors que immobilier.nc reste sain (40/40)
+    cur_items = [
+        {
+            "id": f"immo_{i}",
+            "source": "immobilier.nc",
+            "title": f"Appartement F3 Anse Vata #{i}",
+            "description": "Bel appartement F3 climatisé avec terrasse, vue dégagée et parking sécurisé à Nouméa.",
+            "transactionType": "VENTE",
+            "category": "appartement",
+            "commune": "Nouméa",
+            "quartier": "Anse Vata",
+            "currentPrice": 28_000_000,
+            "surfaceHabitable": 75,
+            "rooms": 3,
+            "bedrooms": 2,
+            "lat": -22.30,
+            "lon": 166.44,
+            "agencyPhone": "24.10.10",
+            "structuredDescription": [{"title": "Synthèse", "items": ["ok"]}],
+        }
+        for i in range(40)
+    ]
+    _pub, _quar, rep = run_quality_gate(cur_items, prev_snapshot_path=prev_snap)
+    assert rep["gateStatus"] == "BLOCK"
+    assert any("AMPUTATION_PORTAIL (yatoo.nc" in r for r in rep["blockReasons"])
+
+
+def test_crm_mandate_real_immonc_format_and_exact_floor_guard():
+    """_CRM_MANDATE_RE doit distinguer les vrais mandats CRM ImmoNC (timestamps collés)
+    et _extract_floor_key doit distinguer R+5 / R+6 / R+8 (zéro faux positif Aqualuna)."""
+    from src.analysis.deduplicator import _extract_crm_mandate, _extract_floor_key
+
+    assert _extract_crm_mandate([
+        "https://www.immonc.com/media/5332776_1792630838_1685577003LA34481original.jpg",
+        "https://www.immonc.com/media/5332776_1792630838_1685577003LA34482original.jpg",
+    ]) == "LA3448"
+    assert _extract_crm_mandate([
+        "https://www.immonc.com/media/5332777_1792630838_1685577003LA34491original.jpg",
+    ]) == "LA3449"
+    assert _extract_crm_mandate([
+        "https://www.immonc.com/media/5324120_1700000000_1699999999LP1651original.jpg",
+        "https://www.immonc.com/media/5324120_1700000000_1699999999LP1652original.jpg",
+    ]) == "LP165"
+
+    f5 = _extract_floor_key({"title": "Appartement F4 R+5 Aqualuna", "etage": "5ème étage et +"})
+    f6 = _extract_floor_key({"title": "Appartement F4 R+6 Aqualuna", "etage": "5ème étage et +"})
+    f8 = _extract_floor_key({"title": "Appartement F4 R+8 Aqualuna", "etage": "5ème étage et +"})
+    assert f5 == "etage_5" and f6 == "etage_6" and f8 == "etage_8"
+    assert len({f5, f6, f8}) == 3
+
+
+def test_indicative_cadastre_never_exposes_terre_coutumiere_typologie():
+    """Le Quality Gate doit BLOQUER toute exposition de 'TERRE COUTUMIERE' dans cadastreTypologie sans NIC certifié."""
+    leak_item = {
+        "id": "tc_typo_leak",
+        "source": "immonc",
+        "title": "Appartement F2 Koné",
+        "description": "Appartement F2 lumineux au centre de Koné proche des commerces et services.",
+        "transactionType": "LOCATION",
+        "category": "appartement",
+        "commune": "Koné",
+        "quartier": "Koné",
+        "currentPrice": 95_000,
+        "surfaceHabitable": 48,
+        "lat": -21.0595,
+        "lon": 164.8658,
+        "isCadastreCertifie": False,
+        "isTerreCoutumiere": False,
+        "cadastreTypologie": "TERRE COUTUMIERE",
+        "agencyPhone": "47.20.20",
+        "structuredDescription": [{"title": "Synthèse", "items": ["ok"]}],
+    }
+    _pub, _quar, rep = run_quality_gate([leak_item])
+    assert rep["gateStatus"] == "BLOCK"
+    assert any("CADASTRE_INDICATIVE_TERRE_COUTUMIERE" in r for r in rep["blockReasons"])
+
 
 
 

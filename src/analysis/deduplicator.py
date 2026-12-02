@@ -31,10 +31,14 @@ _LOT_RE = re.compile(
     re.IGNORECASE,
 )
 _FLOOR_RE = re.compile(
-    r"\b(rdc|rez[- ]de[- ]chaussee|rdj|rez[- ]de[- ]jardin|dernier\s+etage|(?:premier|deuxieme|troisieme|quatrieme|\d+(?:er|eme|e)?)\s+etage)\b",
+    r"\b(rdc|rez[- ]de[- ]chaussee|rdj|rez[- ]de[- ]jardin|dernier\s+etage|r\s*\+\s*\d+|(?:premier|deuxieme|troisieme|quatrieme|cinquieme|sixieme|septieme|huitieme|\d+(?:er|eme|e)?)\s+etage)\b",
     re.IGNORECASE,
 )
-_CRM_MANDATE_RE = re.compile(r"(?:^|[_/\-])((?:LA|LM|LV|VA|VM|VT|VC|VP|VL|MV|ML)\d{3,6})(?:[_\-.]|$)", re.IGNORECASE)
+_EXACT_FLOOR_NUM_RE = re.compile(r"(?:\br\s*\+\s*(\d{1,2})\b|\b(\d{1,2})(?:er|eme|e)?\s+etage\b)", re.IGNORECASE)
+_CRM_MANDATE_RE = re.compile(
+    r"(?:^|[_/\-]|\d{8,12}\d?)((?:LA|LM|LV|LP|VA|VM|VT|VC|VP|VL|MV|ML)\d{3,6})(?=[_\-.]|original|$)",
+    re.IGNORECASE,
+)
 
 # Alias d'agences connues entre portails pour éviter les faux négatifs inter-portails
 _AGENCY_CANON_MAP: Dict[str, str] = {
@@ -78,24 +82,99 @@ def _extract_lot_number(text: str) -> Optional[str]:
 
 
 def _extract_crm_mandate(images: List[str]) -> Optional[str]:
-    """Extrait le code mandat CRM intégré dans les URLs photos (ex: LA2065, VM1499) pour distinguer 2 biens d'une même agence."""
-    for u in (images or [])[:6]:
+    """
+    Extrait le code mandat CRM intégré dans les URLs photos (ex: LA2065, VM1499, LP165)
+    pour distinguer 2 biens distincts d'une même agence.
+    Gère les formats délimités (_LA2065_) et les timestamps ImmoNC collés (1685577003LA20652original.jpg).
+    """
+    raw_codes: List[Tuple[str, bool]] = []
+    for u in (images or [])[:8]:
         fname = str(u).split("?")[0].rsplit("/", 1)[-1]
         m = _CRM_MANDATE_RE.search(fname)
         if m:
-            return m.group(1).upper()
-    return None
+            code = m.group(1).upper()
+            followed_by_orig = fname[m.end():].lower().startswith("original")
+            raw_codes.append((code, followed_by_orig))
+    if not raw_codes:
+        return None
+    # Si plusieurs photos du même bien partagent un préfixe mandat (ex: LA20651, LA20652 -> LA2065)
+    if len(raw_codes) >= 2:
+        codes_only = [c for c, _ in raw_codes]
+        prefix = codes_only[0]
+        for c in codes_only[1:]:
+            i = 0
+            while i < min(len(prefix), len(c)) and prefix[i] == c[i]:
+                i += 1
+            prefix = prefix[:i]
+        if re.match(r"^[A-Z]{2}\d{3,5}$", prefix):
+            return prefix
+    first_code, is_orig = raw_codes[0]
+    # Format ImmoNC '...LA20652original.jpg' : le dernier chiffre avant 'original' est l'index photo (1..9)
+    if is_orig and len(first_code) >= 6:
+        return first_code[:-1]
+    return first_code
 
 
 def _extract_floor_key(item: Dict[str, Any]) -> Optional[str]:
+    """
+    Conserve le numéro exact d'étage (ex: R+5 -> etage_5, R+6 -> etage_6, R+8 -> etage_8)
+    sans jamais écraser les étages >= 5 dans un même bucket '5ème étage et +'.
+    """
+    raw_et = str(item.get("etage") or "").strip()
+    raw_et_norm = normalize_text(raw_et)
+    raw_td_orig = f"{item.get('title') or ''} {item.get('description') or ''}"
+    raw_title_desc = normalize_text(raw_td_orig)
+    # 1. Extraire en priorité toute mention explicite 'R+N' dans le texte brut (avant que normalize_text ne retire '+')
+    m_rplus = re.search(r"\br\s*\+\s*(\d{1,2})\b", raw_td_orig, re.IGNORECASE)
+    if m_rplus:
+        n_val = int(m_rplus.group(1))
+        if 0 <= n_val <= 25:
+            return "rdc" if n_val == 0 else f"etage_{n_val}"
+    # 2. Si raw_et est le libellé regroupé '5ème étage et +', inspecter le titre/descriptif EN PRIORITÉ !
+    is_bucket_5plus = ("+" in raw_et) or ("et plus" in raw_et_norm)
+    sources = (raw_title_desc, raw_et_norm) if is_bucket_5plus else (raw_et_norm, raw_title_desc)
+    for source_txt in sources:
+        if not source_txt:
+            continue
+        m_num = _EXACT_FLOOR_NUM_RE.search(source_txt)
+        if m_num:
+            n_val = int(m_num.group(1) or m_num.group(2))
+            if 0 <= n_val <= 25:
+                return "rdc" if n_val == 0 else f"etage_{n_val}"
+        if "rdj" in source_txt or "rez de jardin" in source_txt:
+            return "rdj"
+        if "rdc" in source_txt or "rez de chaussee" in source_txt:
+            return "rdc"
+        if "dernier etage" in source_txt:
+            return "dernier"
     et = normalize_etage(item.get("etage"))
     if et:
         return normalize_text(et)
-    m = _FLOOR_RE.search(normalize_text(str(item.get("description") or "")))
+    m = _FLOOR_RE.search(raw_title_desc)
     if m:
         et2 = normalize_etage(m.group(1))
         return normalize_text(et2) if et2 else m.group(1).lower()
     return None
+
+
+def _floors_compatible(fa: Optional[str], fb: Optional[str], jacc: float = 0.0) -> bool:
+    """Autorise RDC<->RDJ et 'dernier' <-> etage_N (N>=2) sur très haute similarité, mais interdit toujours N != M."""
+    if not fa or not fb or fa == fb:
+        return True
+    pair = {fa, fb}
+    if pair == {"rdc", "rdj"} and jacc >= 0.75:
+        return True
+    if "dernier" in pair and jacc >= 0.75:
+        other = fa if fb == "dernier" else fb
+        if other.startswith("etage_"):
+            try:
+                if int(other.split("_")[1]) >= 2:
+                    return True
+            except Exception:
+                pass
+        if "5eme" in other or "etage" in other:
+            return True
+    return False
 
 
 def _unique_photo_count(item: Dict[str, Any]) -> int:
@@ -168,7 +247,6 @@ def _fuse_cluster_fields(canonical: Dict[str, Any], siblings: List[Dict[str, Any
         ("parkingDetail", lambda v: bool(v)),
         ("etage", lambda v: bool(v)),
         ("standing", lambda v: bool(v)),
-        ("complementaryDetails", lambda v: isinstance(v, dict) and len(v) > 0),
         ("directNegotiator", lambda v: bool(v)),
         ("directPhone", lambda v: bool(v)),
     ]
@@ -185,6 +263,32 @@ def _fuse_cluster_fields(canonical: Dict[str, Any], siblings: List[Dict[str, Any
                 canonical[field] = cand
                 _record(str(sib.get("source") or ""), field)
                 break
+
+    # 1b. Quartier précis (remplace un quartier vide/générique par le quartier précis d'une jumelle)
+    canon_q_norm = normalize_text(str(canonical.get("quartier") or ""))
+    canon_c_norm = normalize_text(str(canonical.get("commune") or ""))
+    if not canon_q_norm or canon_q_norm in ("secteur caledonien", "secteur", "nc", "autre", canon_c_norm):
+        for sib in sorted_sibs:
+            sq = str(sib.get("quartier") or "").strip()
+            sq_norm = normalize_text(sq)
+            if sq_norm and sq_norm not in ("secteur caledonien", "secteur", "nc", "autre", canon_c_norm):
+                canonical["quartier"] = sq
+                _record(str(sib.get("source") or ""), "quartier")
+                break
+
+    # 1c. Fusion par clé de complementaryDetails (ne rien perdre si la canonique n'a qu'un sous-ensemble de clés)
+    canon_comp = dict(canonical.get("complementaryDetails") or {}) if isinstance(canonical.get("complementaryDetails"), dict) else {}
+    comp_updated = False
+    for sib in sorted_sibs:
+        sib_comp = sib.get("complementaryDetails")
+        if isinstance(sib_comp, dict) and sib_comp:
+            for ck, cv in sib_comp.items():
+                if ck not in canon_comp or not canon_comp[ck]:
+                    canon_comp[ck] = cv
+                    comp_updated = True
+                    _record(str(sib.get("source") or ""), "complementaryDetails")
+    if comp_updated:
+        canonical["complementaryDetails"] = canon_comp
 
     # 2. Booléens d'équipements (OR logique conservateur)
     for bfield in ("hasElevator", "hasPool", "hasAirConditioning", "hasSeaView", "isSecured"):
@@ -276,7 +380,8 @@ def _fuse_cluster_fields(canonical: Dict[str, Any], siblings: List[Dict[str, Any
         "surfaceEcartLabel", "isConforme", "refilNom", "refilType", "refilAdresse",
         "refilLivraison", "refilGestion", "refilQuartier", "refilDistanceM",
     )
-    for sib in sorted_sibs:
+    geo_sorted_sibs = sorted(sorted_sibs, key=lambda s: int(s.get("precisionScore") or 40), reverse=True)
+    for sib in geo_sorted_sibs:
         sib_prec = int(sib.get("precisionScore") or 40)
         if sib_prec > canon_prec and sib.get("latPrecise") and sib.get("lonPrecise"):
             for gf in geo_fields:
@@ -404,8 +509,25 @@ def detect_and_annotate_duplicates(listings: List[Dict[str, Any]]) -> List[Dict[
                     continue
                 if ma["lot"] and mb["lot"] and ma["lot"] != mb["lot"]:
                     continue
-                if ma["floor"] and mb["floor"] and ma["floor"] != mb["floor"]:
+                p_diff = abs(ma["price"] - mb["price"]) / max(ma["price"], mb["price"])
+                if p_diff > 0.18:
                     continue
+                ta, tb = ma["tokens"], mb["tokens"]
+                u_len = len(ta | tb)
+                if u_len < 10:
+                    continue
+                jacc = len(ta & tb) / u_len
+                if not _floors_compatible(ma["floor"], mb["floor"], jacc):
+                    continue
+                # Garde-fou surfaces terrain/habitable en Pass 0 (évite fusion de 2 villas 1000 m² vs 700 m² terrain)
+                if ma["surf_t"] > 0 and mb["surf_t"] > 0:
+                    if abs(ma["surf_t"] - mb["surf_t"]) / max(ma["surf_t"], mb["surf_t"]) > 0.20:
+                        continue
+                if ma["surf_h"] > 0 and mb["surf_h"] > 0:
+                    sh_diff = abs(ma["surf_h"] - mb["surf_h"]) / max(ma["surf_h"], mb["surf_h"])
+                    max_sh_tol = 0.30 if (p_diff <= 0.02 and jacc >= 0.85) else 0.15
+                    if sh_diff > max_sh_tol:
+                        continue
                 if ma["q"] and mb["q"] and ma["q"] != mb["q"]:
                     # N'autoriser un écart de libellé quartier QUE si l'un est générique (= commune) ou inclus dans l'autre
                     q_generic = (
@@ -416,14 +538,6 @@ def detect_and_annotate_duplicates(listings: List[Dict[str, Any]]) -> List[Dict[
                     )
                     if not q_generic:
                         continue
-                p_diff = abs(ma["price"] - mb["price"]) / max(ma["price"], mb["price"])
-                if p_diff > 0.18:
-                    continue
-                ta, tb = ma["tokens"], mb["tokens"]
-                u_len = len(ta | tb)
-                if u_len < 10:
-                    continue
-                jacc = len(ta & tb) / u_len
                 if jacc >= 0.80 or (ma["desc_fp"] == mb["desc_fp"] and len(ma["desc_fp"]) >= 120) or (p_diff <= 0.02 and jacc >= 0.65):
                     union(ia, ib)
 
@@ -460,13 +574,15 @@ def detect_and_annotate_duplicates(listings: List[Dict[str, Any]]) -> List[Dict[
                 if ma["q"] and mb["q"] and ma["q"] != mb["q"]:
                     continue
 
-                # 3. Garde-fous anti-faux-positifs : mandats CRM distincts, lots distincts, étages normalisés distincts
+                # 3. Garde-fous anti-faux-positifs : mandats CRM distincts, lots distincts, étages exacts distincts
                 if ma["mandate"] and mb["mandate"] and ma["mandate"] != mb["mandate"]:
                     continue
                 if ma["lot"] and mb["lot"] and ma["lot"] != mb["lot"]:
                     continue
                 if ma["floor"] and mb["floor"] and ma["floor"] != mb["floor"]:
-                    continue
+                    # N'autoriser RDC<->RDJ ou dernier<->etage_N que si forte similarité (vérifié plus bas via _floors_compatible)
+                    if not _floors_compatible(ma["floor"], mb["floor"], 0.80):
+                        continue
 
                 # 4. Surfaces compatibles si renseignées (tolérance 6 %)
                 if ma["surf_h"] > 0 and mb["surf_h"] > 0:
@@ -478,7 +594,7 @@ def detect_and_annotate_duplicates(listings: List[Dict[str, Any]]) -> List[Dict[
 
                 # 5. Match exact sur photo réelle (hors illustration)
                 same_photo = bool(ma["img"] and mb["img"] and ma["img"] == mb["img"])
-                if same_photo and p_diff <= 0.06:
+                if same_photo and p_diff <= 0.06 and _floors_compatible(ma["floor"], mb["floor"], 0.85):
                     union(ia, ib)
                     continue
 
@@ -486,6 +602,8 @@ def detect_and_annotate_duplicates(listings: List[Dict[str, Any]]) -> List[Dict[
                 #    - Inter-portails : même agence + prix quasi identique (<= 1 %) + même quartier + mêmes pièces (même si surface=0 sur stub immonc)
                 #    - Intra-portail : exiger en plus surface exacte (évite fusion de 2 lots distincts d'une même agence)
                 if ma["synthetic"] or mb["synthetic"]:
+                    if ma["floor"] and mb["floor"] and ma["floor"] != mb["floor"]:
+                        continue
                     same_ag = bool(ma["agency"] and mb["agency"] and ma["agency"] == mb["agency"])
                     exact_surf = (
                         (ma["surf_h"] > 0 and mb["surf_h"] > 0 and abs(ma["surf_h"] - mb["surf_h"]) <= 1.5)
@@ -506,28 +624,32 @@ def detect_and_annotate_duplicates(listings: List[Dict[str, Any]]) -> List[Dict[
                 if union_len < 6:
                     continue
                 jacc = len(ta & tb) / union_len
+                if not _floors_compatible(ma["floor"], mb["floor"], jacc):
+                    continue
+
+                same_q = bool(ma["q"] and ma["q"] == mb["q"])
+                q_one_missing = bool((not ma["q"]) != (not mb["q"]))
 
                 # Écart de prix > 6 % : autorisé si très haute similarité textuelle (>= 0,75 inter-portails, ou >= 0,85 même agence intra-portail)
                 same_ag_p1 = bool(ma["agency"] and mb["agency"] and ma["agency"] == mb["agency"])
                 if p_diff > 0.06:
                     if is_cross_portal and jacc >= 0.75:
                         union(ia, ib)
-                    elif (not is_cross_portal) and same_ag_p1 and jacc >= 0.85 and ma["q"] and ma["q"] == mb["q"]:
+                    elif (not is_cross_portal) and same_ag_p1 and jacc >= 0.85 and (same_q or (q_one_missing and jacc >= 0.88)):
                         union(ia, ib)
                     continue
 
                 # Intra-portail : exiger seuil plus strict (évite les templates d'agence de résidences neuves)
                 if not is_cross_portal:
-                    if (jacc >= 0.78 and p_diff <= 0.01 and ma["q"] and ma["q"] == mb["q"]) or (
-                        same_ag_p1 and jacc >= 0.85 and p_diff <= 0.06 and ma["q"] and ma["q"] == mb["q"]
+                    if (jacc >= 0.78 and p_diff <= 0.01 and (same_q or (q_one_missing and jacc >= 0.88))) or (
+                        same_ag_p1 and jacc >= 0.85 and p_diff <= 0.06 and (same_q or (q_one_missing and jacc >= 0.88))
                     ):
                         union(ia, ib)
                     continue
 
                 exact_spec = (
                     p_diff <= 0.01
-                    and ma["q"]
-                    and ma["q"] == mb["q"]
+                    and same_q
                     and (
                         (ma["surf_h"] > 0 and mb["surf_h"] > 0 and abs(ma["surf_h"] - mb["surf_h"]) <= 2.0)
                         or (ma["surf_t"] > 0 and mb["surf_t"] > 0 and abs(ma["surf_t"] - mb["surf_t"]) <= 15.0)
@@ -562,7 +684,10 @@ def detect_and_annotate_duplicates(listings: List[Dict[str, Any]]) -> List[Dict[
         spread_note = None
         if spread_p > 0 and min_p > 0:
             ratio = max_p / min_p
-            if abs(ratio - 1.06) <= 0.006:
+            if abs(ratio - 1.06) <= 0.006 and (
+                canonical_item.get("category") in ("local_commercial", "dock_industriel")
+                or str(canonical_item.get("transactionType") or "").upper() == "VENTE"
+            ):
                 spread_note = "Écart compatible HT / TTC (TGC 6 %)"
 
         portal_entries = []

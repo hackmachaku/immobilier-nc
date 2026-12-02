@@ -54,8 +54,6 @@ def _extract_price_from_html(raw_html: str, src: str = "immonc", db_price: int =
         digs = re.sub(r"[^\d]", "", m_xpf.group(1))
         if digs and 10_000 <= int(digs) <= 2_000_000_000:
             return int(digs)
-    if db_price > 0 and str(db_price) in re.sub(r"[\s\u00a0\u202f.]", "", raw_html):
-        return db_price
     return None
 
 
@@ -99,7 +97,12 @@ def _verify_one_live(item: Dict[str, Any]) -> Dict[str, Any]:
                 live_desc = re.sub(r"<[^>]+>", " ", str(data.get("description") or "")).strip()
                 if live_desc:
                     res["descRatio"] = round(min(2.0, db_desc_len / max(1, len(live_desc))), 2)
-                res["status"] = "OK" if res["priceMatch"] is not False else "PRICE_DRIFT"
+                if res["priceMatch"] is False:
+                    res["status"] = "PRICE_DRIFT"
+                elif res["descRatio"] is not None and len(live_desc) >= 120 and res["descRatio"] < 0.70:
+                    res["status"] = "DESC_TRUNCATED"
+                else:
+                    res["status"] = "OK"
                 return res
 
         elif src == "immonc":
@@ -126,7 +129,12 @@ def _verify_one_live(item: Dict[str, Any]) -> Dict[str, Any]:
                 if live_p_val is not None:
                     res["livePrice"] = live_p_val
                     res["priceMatch"] = (live_p_val == db_price)
-                res["status"] = "OK" if res["priceMatch"] is not False else "PRICE_DRIFT"
+                if res["priceMatch"] is False:
+                    res["status"] = "PRICE_DRIFT"
+                elif res["descRatio"] is not None and len(live_desc) >= 120 and res["descRatio"] < 0.70:
+                    res["status"] = "DESC_TRUNCATED"
+                else:
+                    res["status"] = "OK"
                 return res
 
         elif src == "yatoo.nc":
@@ -144,7 +152,12 @@ def _verify_one_live(item: Dict[str, Any]) -> Dict[str, Any]:
                 live_desc = str(post.get("description") or "").strip()
                 if live_desc:
                     res["descRatio"] = round(min(2.0, db_desc_len / max(1, len(live_desc))), 2)
-                res["status"] = "OK" if res["priceMatch"] is not False else "PRICE_DRIFT"
+                if res["priceMatch"] is False:
+                    res["status"] = "PRICE_DRIFT"
+                elif res["descRatio"] is not None and len(live_desc) >= 120 and res["descRatio"] < 0.70:
+                    res["status"] = "DESC_TRUNCATED"
+                else:
+                    res["status"] = "OK"
                 return res
     except Exception as exc:
         res["error"] = str(exc)[:120]
@@ -185,7 +198,7 @@ def run_canary_verification(
         pm_ok = sum(1 for c in pm_checked if c["priceMatch"])
         desc_checked = [c for c in sub if c["descRatio"] is not None]
         desc_ok = sum(1 for c in desc_checked if c["descRatio"] >= 0.80)
-        failures = sum(1 for c in sub if c["status"] in ("PRICE_DRIFT", "ERROR"))
+        failures = sum(1 for c in sub if c["status"] in ("PRICE_DRIFT", "DESC_TRUNCATED", "ERROR"))
         is_drift = failures >= 2 or (online_n >= 3 and len(pm_checked) == 0)
         if is_drift:
             drift_portals.append(src)

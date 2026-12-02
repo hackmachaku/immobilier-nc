@@ -1,0 +1,76 @@
+name: Sentinel ImmoNC - Sync & Quality Gate
+
+# Déclenchement manuel par défaut (workflow_dispatch) tant que le site reste en pré-production GitHub Pages.
+# Pour activer la synchronisation quotidienne automatique (05h00 Nouméa = 18h00 UTC), décommentez le bloc schedule ci-dessous.
+on:
+  workflow_dispatch:
+    inputs:
+      reconcile_404:
+        description: "Activer la réconciliation live 404 (avec circuit-breaker par portail)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+  # schedule:
+  #   - cron: "0 18 * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  sync-validate-export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run live multi-portal sync + Post-Import Quality Control + DITTT refresh
+        run: |
+          if [ "${{ github.event.inputs.reconcile_404 }}" = "true" ]; then
+            python main.py --sync-live --reconcile --audit
+          else
+            python main.py --sync-live --audit
+          fi
+
+      - name: Run Fail-Closed atomic static snapshot export (Publish Guard)
+        run: python export_static_data.py --standalone
+
+      - name: Run automated anti-regression tests (excluding headless Chrome)
+        run: pytest -q -k "not detourer"
+
+      - name: Upload Quality Gate & Canary artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-gate-reports
+          path: |
+            data_quality.json
+            data/canary_latest.json
+            logs/quality_gate_last.json
+          if-no-files-found: ignore
+
+      - name: Commit & push validated snapshots (only if changed and Quality Gate passed)
+        run: |
+          git config user.name "sentinel-immonc-bot"
+          git config user.email "bot@sentinel-immonc.local"
+          git add data_listings.json data_sources.json data_agencies.json data_quality.json data/canary_latest.json data/processed/immobilier_grand_noumea.duckdb
+          if git diff --cached --quiet; then
+            echo "No snapshot changes to commit."
+          else
+            git commit -m "chore(sync): validated snapshots & Quality Gate PASS [skip ci]"
+            git push
+          fi

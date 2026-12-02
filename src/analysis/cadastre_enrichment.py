@@ -1156,11 +1156,14 @@ class CadastreSpatialIndex:
             item["cadastreLotissement"] = ctx["lotissement"]
             item["lotissementParcelCount"] = ctx["lotissementParcelCount"]
             item["lotissementMedianSurfaceM2"] = ctx["lotissementMedianSurfaceM2"]
-            item["cadastreTypologie"] = ctx["typologie"] or (
+            raw_typo = str(ctx["typologie"] or "").strip()
+            # Garde-fou métier NC critique : ne JAMAIS exposer 'TERRE COUTUMIERE' (ni badge ni typologie)
+            # sur un centroïde indicatif imprécis ; réservé exclusivement aux parcelles certifiées NIC !
+            if "COUTUM" in raw_typo.upper():
+                raw_typo = "Secteur mixte / à vérifier"
+            item["cadastreTypologie"] = raw_typo or (
                 "Terrain / Foncier" if str(item.get("category") or "") == "terrain" else "PRIVE"
             )
-            # Garde-fou métier NC critique : ne JAMAIS coller le badge 'Terre Coutumière' sur un centroïde indicatif
-            # (imprécis à 150-800 m) ; réservé exclusivement aux parcelles certifiées NIC !
             item["isTerreCoutumiere"] = False
             item["refilRueCandidates"] = ctx["refilRueCandidates"] or []
 

@@ -223,15 +223,11 @@ def main():
 
     args = parser.parse_args()
 
-    # Si aucun argument n'est fourni, on exécute une démonstration complète avec audit
+    # Garde-fou prod : ne JAMAIS injecter les données pilotes synthétiques par défaut sans --ingest-sample explicite
     if not any([args.ingest_sample, args.sync_live, args.report, args.stats, args.map, args.estimate, args.simulate_invest, args.audit]):
-        args.ingest_sample = True
-        args.report = True
-        args.stats = True
-        args.map = True
-        args.estimate = True
-        args.simulate_invest = True
-        args.audit = True
+        parser.print_help()
+        print("\nExemple production : python main.py --sync-live --audit")
+        sys.exit(0)
 
     logger.info("=== DEMARRAGE DU PIPELINE IMMOBILIER DU GRAND NOUMEA ===")
     db = PropertyDatabase()
@@ -252,12 +248,16 @@ def main():
             reconcile_404=args.reconcile,
         )
         qc = res.get("quality_control") or {}
+        gate_st = str(res.get("quality_gate_status") or "BLOCK").upper()
         console.print(
             f"[green]OK: Sync terminee ({res['stored_cleaned']} traitees, total actif {res['total_in_db']}) | "
-            f"Quality Gate: {res.get('quality_gate_status')} | "
+            f"Quality Gate: {gate_st} | "
             f"Score: {(qc.get('summary') or {}).get('avgScore')}/100 | "
             f"Canari Live: {qc.get('canary_freshness_pct')}%[/green]"
         )
+        if gate_st == "BLOCK" or int(res.get("fetched_count") or 0) == 0:
+            console.print(f"[bold red]BLOQUE: Quality Gate={gate_st}, fetched={res.get('fetched_count')} (exit 2)[/bold red]")
+            sys.exit(2)
 
     if args.ingest_sample:
         console = Console()

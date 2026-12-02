@@ -518,8 +518,9 @@ class GeoPrecisionEnricher:
                 flags=re.IGNORECASE,
             )[0].strip(" ,.;:-–—")
             low_st = street_part.lower()
-            # Exclure "1 place de parking / stationnement / ..."
-            if low_st.startswith("place ") and any(pk in low_st for pk in ("parking", "stationnement", "couvert", "privati", "ext", "sous", "box", "auto", "voiture", "vehicule", "véhicule")):
+            raw_m2 = m.group(2).lower()
+            # Exclure "1 place de parking / stationnement / ..." (avant et après découpe)
+            if (raw_m2.startswith("place ") and any(pk in raw_m2 for pk in ("parking", "stationnement", "couvert", "privati", "ext", "sous", "box", "auto", "voiture", "vehicule", "véhicule"))) or re.match(r"^place\s+(?:de|du|des|d['’]|pour|a|à)\s*$", low_st):
                 continue
             if len(street_part.split()) < 2 or len(street_part) < 7:
                 continue
@@ -1048,10 +1049,21 @@ class GeoPrecisionEnricher:
                 WHERE is_active = TRUE;
             """).fetchall()
 
-            # Charger les caches persistants DuckDB (rues OSM & EXIF photos)
+            # Charger les caches persistants DuckDB (rues OSM & EXIF photos) avec TTL 7 jours sur les échecs négatifs (lat IS NULL)
+            now_utc = datetime.now(timezone.utc)
+            neg_ttl_days = 7.0
             street_cache: Dict[str, Tuple[Optional[float], Optional[float], Optional[str]]] = {}
             try:
-                for qk, slat, slon, sdisp in con.execute("SELECT query_key, lat, lon, display_name FROM geo_street_cache").fetchall():
+                for qk, slat, slon, sdisp, schk in con.execute("SELECT query_key, lat, lon, display_name, checked_at FROM geo_street_cache").fetchall():
+                    if slat is None and schk is not None:
+                        try:
+                            chk_dt = schk if isinstance(schk, datetime) else datetime.fromisoformat(str(schk))
+                            if chk_dt.tzinfo is None:
+                                chk_dt = chk_dt.replace(tzinfo=timezone.utc)
+                            if (now_utc - chk_dt).total_seconds() / 86400.0 > neg_ttl_days:
+                                continue  # Expiré -> autoriser une nouvelle tentative BAN/OSM
+                        except Exception:
+                            pass
                     street_cache[str(qk)] = (
                         float(slat) if slat is not None else None,
                         float(slon) if slon is not None else None,
@@ -1062,7 +1074,16 @@ class GeoPrecisionEnricher:
 
             exif_db_cache: Dict[str, Dict[str, Any]] = {}
             try:
-                for purl, elat, elon, edate, ecam in con.execute("SELECT photo_url, lat, lon, date_taken, camera FROM photo_exif_cache").fetchall():
+                for purl, elat, elon, edate, ecam, echk in con.execute("SELECT photo_url, lat, lon, date_taken, camera, checked_at FROM photo_exif_cache").fetchall():
+                    if elat is None and echk is not None:
+                        try:
+                            chk_dt = echk if isinstance(echk, datetime) else datetime.fromisoformat(str(echk))
+                            if chk_dt.tzinfo is None:
+                                chk_dt = chk_dt.replace(tzinfo=timezone.utc)
+                            if (now_utc - chk_dt).total_seconds() / 86400.0 > neg_ttl_days:
+                                continue  # Expiré -> autoriser une nouvelle tentative EXIF
+                        except Exception:
+                            pass
                     exif_db_cache[str(purl)] = {
                         "lat": float(elat) if elat is not None else None,
                         "lon": float(elon) if elon is not None else None,

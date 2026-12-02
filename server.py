@@ -50,18 +50,21 @@ PORT = 8080
 
 _CACHE_LOCK = threading.Lock()
 _BUILD_LISTINGS_LOCK = threading.Lock()
+_SYNC_STATIC_LOCK = threading.Lock()
 PARCEL_POLYGON_CACHE: Dict[str, Any] = {}
 _CACHED_LISTINGS_PAYLOAD: Optional[bytes] = None
 _CACHED_LISTINGS_GZIP: Optional[bytes] = None
 _CACHED_QUALITY_REPORT: Optional[Dict[str, Any]] = None
+_CACHED_QUARANTINED_IDS: set[str] = set()
 
 
 def invalidate_listings_cache():
-    global _CACHED_LISTINGS_PAYLOAD, _CACHED_LISTINGS_GZIP, _CACHED_QUALITY_REPORT
+    global _CACHED_LISTINGS_PAYLOAD, _CACHED_LISTINGS_GZIP, _CACHED_QUALITY_REPORT, _CACHED_QUARANTINED_IDS
     with _CACHE_LOCK:
         _CACHED_LISTINGS_PAYLOAD = None
         _CACHED_LISTINGS_GZIP = None
         _CACHED_QUALITY_REPORT = None
+        _CACHED_QUARANTINED_IDS = set()
 
 ALLOWED_STATIC_PATHS = {
     "/index.html",
@@ -697,13 +700,19 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
         except Exception as e:
             logger.debug(f"Aucun cache IA chargé : {e}")
 
-        return NCImmoAPIHandler._assemble_listings_payload(df, history_by_listing, ai_enrichments_by_listing)
+        return NCImmoAPIHandler._assemble_listings_payload(
+            df,
+            history_by_listing,
+            ai_enrichments_by_listing,
+            update_global_cache=(not limit_val),
+        )
 
     @staticmethod
     def _assemble_listings_payload(
         df: pd.DataFrame,
         history_by_listing: Dict[str, List[Dict[str, Any]]],
         ai_enrichments_by_listing: Dict[str, Dict[str, Any]],
+        update_global_cache: bool = True,
     ) -> tuple[bytes, bytes]:
         if True:
             listings = []
@@ -1278,6 +1287,8 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                     charges_m = None
                 if not charges_m and merged_tech_specs.get("charges_mensuelles_xpf"):
                     charges_m = safe_int(merged_tech_specs.get("charges_mensuelles_xpf"), None)
+                if is_location and charges_m and price_xpf > 0 and charges_m >= price_xpf:
+                    charges_m = None
                 etage_raw_val = safe_str(row.get("etage")) or merged_tech_specs.get("etage") or None
                 etage_val = normalize_etage(etage_raw_val) or etage_raw_val
                 has_elev = safe_bool(row.get("has_elevator")) or (merged_tech_specs.get("has_elevator") is True)
@@ -1532,32 +1543,48 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                     }
                 })
 
-            # Enrichissement foncier et juridique Cadastre & REFIL
+            # Pipeline de contrôle FAIL-CLOSED : Cadastre v3 -> Quarantaine P0 -> Dédoublonnage/Fusion -> Quality Gate final
+            global _CACHED_QUALITY_REPORT, _CACHED_QUARANTINED_IDS
             try:
+                # 1. Enrichissement foncier et juridique Cadastre & REFIL v3
                 listings = enrich_listings(listings)
-            except Exception as e:
-                logger.warning(f"Impossible d'enrichir les annonces avec le cadastre : {e}")
 
-            # Dédoublonnage & fusion multi-sources enrichissante v2
-            try:
-                listings = detect_and_annotate_duplicates(listings)
-            except Exception as e:
-                logger.warning(f"Impossible d'exécuter le dédoublonnage multi-portails : {e}")
-
-            # Garde-Fou Qualité Production (Quality Gate : scoring A/B/C/D + quarantaine P0)
-            global _CACHED_QUALITY_REPORT
-            try:
+                # 2. Passe 1 Quality Gate (isolation quarantaine P0 AVANT dédoublonnage : zéro annonce orpheline type DUP-0120)
                 canary_rep = load_latest_canary_report()
-                public_listings, _quarantined, q_report = run_quality_gate(
+                pre_pub, _pre_quar, _pre_rep = run_quality_gate(
                     listings,
-                    prev_snapshot_path=BASE_DIR / "data_listings.json",
+                    prev_snapshot_path=None,
+                    canary_report=None,
+                )
+
+                # 3. Dédoublonnage Pass 0+1 & fusion multi-sources enrichissante uniquement sur les fiches saines
+                if len(pre_pub) >= 2:
+                    detect_and_annotate_duplicates(pre_pub)
+
+                # 4. Quality Gate Production final (scores post-fusion, anti-amputation global & par portail, invariants Cadastre)
+                public_listings, quarantined_items, q_report = run_quality_gate(
+                    listings,
+                    prev_snapshot_path=(BASE_DIR / "data_listings.json") if update_global_cache else None,
                     canary_report=canary_rep,
                 )
                 listings = public_listings
-                with _CACHE_LOCK:
-                    _CACHED_QUALITY_REPORT = q_report
+                if update_global_cache:
+                    q_ids = {str(q.get("id")) for q in quarantined_items if q.get("id")}
+                    with _CACHE_LOCK:
+                        _CACHED_QUALITY_REPORT = q_report
+                        _CACHED_QUARANTINED_IDS = q_ids
             except Exception as e:
-                logger.warning(f"Impossible d'exécuter le Quality Gate : {e}")
+                logger.error(f"[FAIL-CLOSED] Échec critique pipeline Cadastre/Dedup/QualityGate : {e}")
+                if update_global_cache:
+                    with _CACHE_LOCK:
+                        _CACHED_QUALITY_REPORT = {
+                            "generatedAt": datetime.now(timezone.utc).isoformat(),
+                            "gateStatus": "BLOCK",
+                            "blockReasons": [f"PIPELINE_EXCEPTION: {e}"],
+                            "warnReasons": [],
+                            "summary": {},
+                        }
+                raise
 
             clean_payload = {"success": True, "count": len(listings), "data": listings}
             payload_bytes = json.dumps(sanitize_for_json(clean_payload), default=str, ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -1574,16 +1601,25 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                 with _CACHE_LOCK:
                     rep = _CACHED_QUALITY_REPORT
                 if rep is None:
-                    payload_bytes, gz_bytes = self.build_listings_payload_bytes()
-                    with _CACHE_LOCK:
-                        _CACHED_LISTINGS_PAYLOAD = payload_bytes
-                        _CACHED_LISTINGS_GZIP = gz_bytes
-                        rep = _CACHED_QUALITY_REPORT
-        self._send_json({"success": True, "data": sanitize_for_json(rep or {})})
+                    try:
+                        payload_bytes, gz_bytes = self.build_listings_payload_bytes()
+                        with _CACHE_LOCK:
+                            _CACHED_LISTINGS_PAYLOAD = payload_bytes
+                            _CACHED_LISTINGS_GZIP = gz_bytes
+                            rep = _CACHED_QUALITY_REPORT
+                    except Exception as e:
+                        with _CACHE_LOCK:
+                            rep = _CACHED_QUALITY_REPORT or {
+                                "gateStatus": "BLOCK",
+                                "blockReasons": [f"QUALITY_BUILD_ERROR: {e}"],
+                                "warnReasons": [],
+                                "summary": {},
+                            }
+        self._send_json({"success": True, "data": sanitize_for_json(rep or {"gateStatus": "BLOCK", "blockReasons": ["REPORT_MISSING"]})})
 
     def handle_post_quality_canary(self):
-        """Déclenche un contrôle canari live (20 annonces / 4 portails) contre les sites sources."""
-        global _CACHED_LISTINGS_PAYLOAD, _CACHED_QUALITY_REPORT
+        """Déclenche un contrôle canari live (20 annonces / 4 portails) contre les sites sources et recalcule le Quality Gate."""
+        global _CACHED_LISTINGS_PAYLOAD, _CACHED_LISTINGS_GZIP, _CACHED_QUALITY_REPORT
         try:
             with _CACHE_LOCK:
                 raw_bytes = _CACHED_LISTINGS_PAYLOAD
@@ -1591,13 +1627,16 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                 raw_bytes, _ = self.build_listings_payload_bytes()
             items = (json.loads(raw_bytes.decode("utf-8")) or {}).get("data") or []
             canary_res = run_canary_verification(items, per_portal=5)
-            with _CACHE_LOCK:
-                if isinstance(_CACHED_QUALITY_REPORT, dict):
-                    _CACHED_QUALITY_REPORT["canary"] = canary_res
+            # Recalcul propre du Quality Gate afin que gateStatus/blockReasons/warnReasons reflètent le nouveau Canari
+            with _BUILD_LISTINGS_LOCK:
+                payload_bytes, gz_bytes = self.build_listings_payload_bytes()
+                with _CACHE_LOCK:
+                    _CACHED_LISTINGS_PAYLOAD = payload_bytes
+                    _CACHED_LISTINGS_GZIP = gz_bytes
             self._send_json({"success": True, "data": sanitize_for_json(canary_res)})
         except Exception as e:
             logger.error(f"Erreur Canary Verifier : {e}")
-            self._send_json({"success": False, "error": str(e)}, status_code=500)
+            self._send_json({"success": False, "error": "Échec du contrôle canari live"}, status_code=500)
 
     def handle_get_parcel_polygon(self):
         """
@@ -1731,278 +1770,313 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
             logger.warning(f"Erreur pud rules : {e}")
             return self._send_json({"success": False, "error": str(e)}, status_code=500)
 
+    @staticmethod
+    def _ensure_quarantined_ids_loaded() -> set[str]:
+        """Garantit que les IDs quarantainés P0 sont connus pour cohérence 100 % entre listings, sources et agences."""
+        global _CACHED_LISTINGS_PAYLOAD, _CACHED_LISTINGS_GZIP, _CACHED_QUALITY_REPORT
+        with _CACHE_LOCK:
+            has_rep = _CACHED_QUALITY_REPORT is not None
+            q_ids = set(_CACHED_QUARANTINED_IDS)
+        if not has_rep:
+            try:
+                with _BUILD_LISTINGS_LOCK:
+                    with _CACHE_LOCK:
+                        has_rep = _CACHED_QUALITY_REPORT is not None
+                        q_ids = set(_CACHED_QUARANTINED_IDS)
+                    if not has_rep:
+                        pb, gz = NCImmoAPIHandler.build_listings_payload_bytes()
+                        with _CACHE_LOCK:
+                            _CACHED_LISTINGS_PAYLOAD = pb
+                            _CACHED_LISTINGS_GZIP = gz
+                            q_ids = set(_CACHED_QUARANTINED_IDS)
+            except Exception:
+                pass
+        return q_ids
+
+    @staticmethod
+    def build_sources_payload_dict() -> Dict[str, Any]:
+        """Construit les statistiques réelles des sources publiées (quarantaine P0 exclue)."""
+        q_ids = NCImmoAPIHandler._ensure_quarantined_ids_loaded()
+        db = PropertyDatabase(read_only=True)
+        df = db.query("""
+            SELECT id, source, scraped_at
+            FROM listings
+            WHERE is_active = TRUE
+        """)
+        if q_ids and not df.empty:
+            df = df[~df["id"].astype(str).isin(q_ids)]
+
+        db_counts: Dict[str, Dict[str, Any]] = {}
+        for _, r in df.iterrows():
+            src_k = str(r["source"] or "").lower()
+            entry = db_counts.setdefault(src_k, {"count": 0, "last_scan": ""})
+            entry["count"] += 1
+            ls_raw = str(r["scraped_at"])[:16] if pd.notna(r["scraped_at"]) else ""
+            if ls_raw > entry["last_scan"]:
+                entry["last_scan"] = ls_raw
+
+        sources_config = [
+            {
+                "id": "immobilier_nc",
+                "name": "Immobilier.nc",
+                "url": "https://www.immobilier.nc",
+                "type": "Portail Fédérateur NC",
+                "role": "Portail multi-agences calédoniennes (ventes & locations)",
+                "key": "immobilier.nc",
+                "method": "API REST Directe",
+            },
+            {
+                "id": "bienmeloger_nc",
+                "name": "Bienmeloger.nc",
+                "url": "https://www.bienmeloger.nc",
+                "type": "Passerelle Professionnelle",
+                "role": "Syndication CRM agences calédoniennes (Netty / Apimo)",
+                "key": "bienmeloger.nc",
+                "method": "API REST Directe",
+            },
+            {
+                "id": "yatoo_nc",
+                "name": "Yatoo.nc",
+                "url": "https://www.yatoo.nc",
+                "type": "Petites Annonces Particuliers & Pros",
+                "role": "Flux GraphQL live NC",
+                "key": "yatoo.nc",
+                "method": "API GraphQL Native",
+            },
+            {
+                "id": "annonces_nc",
+                "name": "Annonces.nc",
+                "url": "https://www.annonces.nc",
+                "type": "Portail Majeur NC",
+                "role": "Petites annonces & immobilier calédonien",
+                "key": "annonces.nc",
+                "method": "Scraping Web",
+            },
+            {
+                "id": "legratuit_nc",
+                "name": "Le Gratuit NC",
+                "url": "https://www.legratuit.nc",
+                "type": "Petites Annonces",
+                "role": "Journal & portail local d'annonces calédoniennes",
+                "key": "legratuit.nc",
+                "method": "Passerelle Web",
+            },
+            {
+                "id": "fb_groupes_nc",
+                "name": "Facebook NC (Groupes & Marketplace)",
+                "url": "https://facebook.com/groups/immobilier-nouvelle-caledonie",
+                "type": "Réseaux Sociaux",
+                "role": "Groupes Immo NC & Marketplace Grand Nouméa",
+                "key": "facebook",
+                "method": "Veille Sociale",
+            },
+            {
+                "id": "immonc",
+                "name": "Immo.nc / Immocal",
+                "url": "https://www.immonc.com",
+                "type": "Portail Local",
+                "role": "Portail indépendant calédonien (agences & particuliers)",
+                "key": "immonc",
+                "method": "Scraping Web Direct",
+            },
+        ]
+
+        results = []
+        for s in sources_config:
+            k = s["key"]
+            found = db_counts.get(k, {})
+            c = found.get("count", 0)
+            ls = found.get("last_scan", "")
+            if c == 0 or not ls:
+                formatted_ls = "Jamais"
+            else:
+                try:
+                    formatted_ls = pd.to_datetime(ls).strftime("%d/%m/%Y %H:%M")
+                except Exception:
+                    formatted_ls = ls
+            results.append({
+                "id": s["id"],
+                "name": s["name"],
+                "url": s["url"],
+                "type": s["type"],
+                "role": s["role"],
+                "status": "active" if c > 0 else "standby",
+                "method": s["method"],
+                "lastScan": formatted_ls,
+                "count": c,
+            })
+
+        return {"success": True, "sources": results}
+
     def handle_get_sources(self):
-        """Renvoie les statistiques réelles des sources surveillées depuis DuckDB sans chiffre factice."""
+        """Renvoie les statistiques réelles des sources publiées (quarantaine P0 exclue)."""
         try:
-            db = PropertyDatabase(read_only=True)
-            df = db.query("""
-                SELECT source, COUNT(*) AS count, MAX(scraped_at) AS last_scan
-                FROM listings
-                WHERE is_active = TRUE
-                GROUP BY source
-                ORDER BY count DESC
-            """)
-
-            db_counts = {}
-            for _, r in df.iterrows():
-                db_counts[str(r["source"]).lower()] = {
-                    "count": int(r["count"]),
-                    "last_scan": str(r["last_scan"])[:16] if r["last_scan"] else "Récemment",
-                }
-
-            sources_config = [
-                {
-                    "id": "immobilier_nc",
-                    "name": "Immobilier.nc",
-                    "url": "https://www.immobilier.nc",
-                    "type": "Portail Fédérateur NC",
-                    "role": "Fédération des 52 agences partenaires (3 328 ventes, 3 098 locations)",
-                    "key": "immobilier.nc",
-                    "method": "API REST Directe",
-                },
-                {
-                    "id": "bienmeloger_nc",
-                    "name": "Bienmeloger.nc",
-                    "url": "https://www.bienmeloger.nc",
-                    "type": "Passerelle Professionnelle",
-                    "role": "Syndication CRM agences calédoniennes (Netty / Apimo)",
-                    "key": "bienmeloger.nc",
-                    "method": "API REST Directe",
-                },
-                {
-                    "id": "yatoo_nc",
-                    "name": "Yatoo.nc",
-                    "url": "https://www.yatoo.nc",
-                    "type": "Petites Annonces Particuliers & Pros",
-                    "role": "Flux GraphQL live NC (180+ annonces réelles)",
-                    "key": "yatoo.nc",
-                    "method": "API GraphQL Native",
-                },
-                {
-                    "id": "annonces_nc",
-                    "name": "Annonces.nc",
-                    "url": "https://www.annonces.nc",
-                    "type": "Portail Majeur NC",
-                    "role": "Petites annonces & immobilier calédonien",
-                    "key": "annonces.nc",
-                    "method": "Scraping Web",
-                },
-                {
-                    "id": "legratuit_nc",
-                    "name": "Le Gratuit NC",
-                    "url": "https://www.legratuit.nc",
-                    "type": "Petites Annonces",
-                    "role": "Journal & portail local d'annonces calédoniennes",
-                    "key": "legratuit.nc",
-                    "method": "Passerelle Web",
-                },
-                {
-                    "id": "fb_groupes_nc",
-                    "name": "Facebook NC (Groupes & Marketplace)",
-                    "url": "https://facebook.com/groups/immobilier-nouvelle-caledonie",
-                    "type": "Réseaux Sociaux",
-                    "role": "Groupes Immo NC & Marketplace Grand Nouméa",
-                    "key": "facebook",
-                    "method": "Veille Sociale",
-                },
-                {
-                    "id": "immonc",
-                    "name": "Immo.nc / Immocal",
-                    "url": "https://www.immonc.com",
-                    "type": "Portail Local",
-                    "role": "Portail indépendant calédonien (2 100+ annonces agences & particuliers)",
-                    "key": "immonc",
-                    "method": "Scraping Web Direct",
-                },
-            ]
-
-            results = []
-            for s in sources_config:
-                k = s["key"]
-                found = db_counts.get(k, {})
-                c = found.get("count", 0)
-                ls = found.get("last_scan", "")
-                if c == 0 or not ls:
-                    formatted_ls = "Jamais"
-                else:
-                    try:
-                        formatted_ls = pd.to_datetime(ls).strftime("%d/%m/%Y %H:%M")
-                    except Exception:
-                        formatted_ls = ls
-                results.append({
-                    "id": s["id"],
-                    "name": s["name"],
-                    "url": s["url"],
-                    "type": s["type"],
-                    "role": s["role"],
-                    "status": "active" if c > 0 else "standby",
-                    "method": s["method"],
-                    "lastScan": formatted_ls,
-                    "count": c,  # Compte réel strict sans repli factice
-                })
-
-            self._send_json({"success": True, "sources": results})
+            self._send_json(self.build_sources_payload_dict())
         except Exception as e:
             logger.error(f"Erreur lors de la récupération des sources : {e}")
-            self._send_json({"success": False, "error": str(e)}, status_code=500)
+            self._send_json({"success": False, "error": "Erreur interne lors de la récupération des sources"}, status_code=500)
 
-    def handle_get_agencies(self):
-        """Renvoie l'annuaire professionnel des agences immobilières NC enrichi des comptes réels en base DuckDB."""
-        try:
-            from src.reference.geo import normalize_text as _norm_ag
-            db = PropertyDatabase(read_only=True)
-            df = db.query("""
-                SELECT 
-                    agency_name,
-                    COUNT(*) AS count_total,
-                    COUNT(CASE WHEN transaction_type = 'VENTE' THEN 1 END) AS count_ventes,
-                    COUNT(CASE WHEN transaction_type = 'LOCATION' THEN 1 END) AS count_locations,
-                    MIN(source) AS primary_source,
-                    MAX(scraped_at) AS last_scraped
-                FROM listings
-                WHERE is_active = TRUE
-                GROUP BY agency_name
-            """)
+    @staticmethod
+    def build_agencies_payload_dict() -> Dict[str, Any]:
+        """Construit l'annuaire professionnel des agences NC sur les annonces publiées (quarantaine P0 exclue)."""
+        from src.reference.geo import normalize_text as _norm_ag
+        q_ids = NCImmoAPIHandler._ensure_quarantined_ids_loaded()
+        db = PropertyDatabase(read_only=True)
+        df = db.query("""
+            SELECT id, agency_name, transaction_type, source, scraped_at
+            FROM listings
+            WHERE is_active = TRUE
+        """)
+        if q_ids and not df.empty:
+            df = df[~df["id"].astype(str).isin(q_ids)]
 
-            db_agency_stats: Dict[str, Dict[str, Any]] = {}
-            for _, r in df.iterrows():
-                ag_raw = str(r["agency_name"] or "").replace("\\'", "'").replace("’", "'").strip()
-                ag_clean = normalize_agency_name(ag_raw)
-                ag_key = _norm_ag(ag_clean)
-                if not ag_key or ag_key in ("none", "nan"):
-                    ag_key = "particulier"
-                    ag_clean = "Particuliers & Mandataires Indépendants"
-                entry = db_agency_stats.setdefault(ag_key, {
-                    "name_in_db": ag_clean,
-                    "total": 0,
-                    "ventes": 0,
-                    "locations": 0,
-                    "source": str(r["primary_source"] or "immonc"),
-                    "last_scraped": "",
-                })
-                entry["total"] += int(r["count_total"])
-                entry["ventes"] += int(r["count_ventes"])
-                entry["locations"] += int(r["count_locations"])
-                ls = str(r["last_scraped"])[:16] if r["last_scraped"] else ""
-                if ls > entry["last_scraped"]:
-                    entry["last_scraped"] = ls
+        db_agency_stats: Dict[str, Dict[str, Any]] = {}
+        for _, r in df.iterrows():
+            ag_raw = str(r["agency_name"] or "").replace("\\'", "'").replace("’", "'").strip()
+            ag_clean = normalize_agency_name(ag_raw)
+            ag_key = _norm_ag(ag_clean)
+            if not ag_key or ag_key in ("none", "nan"):
+                ag_key = "particulier"
+                ag_clean = "Particuliers & Mandataires Indépendants"
+            entry = db_agency_stats.setdefault(ag_key, {
+                "name_in_db": ag_clean,
+                "total": 0,
+                "ventes": 0,
+                "locations": 0,
+                "source": str(r["source"] or "immonc"),
+                "last_scraped": "",
+            })
+            entry["total"] += 1
+            tx_val = str(r["transaction_type"] or "").upper()
+            if tx_val == "VENTE":
+                entry["ventes"] += 1
+            elif tx_val == "LOCATION":
+                entry["locations"] += 1
+            ls = str(r["scraped_at"])[:16] if pd.notna(r["scraped_at"]) else ""
+            if ls > entry["last_scraped"]:
+                entry["last_scraped"] = ls
 
-            matched_db_keys = set()
-            agencies_list = []
+        matched_db_keys = set()
+        agencies_list = []
 
-            for ag in NC_AGENCIES:
-                total_c = 0
-                ventes_c = 0
-                locs_c = 0
-                primary_source = "Portails NC"
-                last_scraped = ""
+        for ag in NC_AGENCIES:
+            total_c = 0
+            ventes_c = 0
+            locs_c = 0
+            primary_source = "Portails NC"
+            last_scraped = ""
 
-                ag_norm = _norm_ag(ag["name"])
-                alias_norms = [_norm_ag(a) for a in ag.get("aliases", []) if len(a) >= 4]
-                for db_k, db_val in db_agency_stats.items():
-                    if db_k in matched_db_keys:
-                        continue
-                    is_match = (db_k == ag_norm) or (len(ag_norm) >= 6 and ag_norm in db_k) or any(
-                        an and (an == db_k or (len(an) >= 5 and an in db_k)) for an in alias_norms
-                    )
-                    if is_match:
-                        total_c += db_val["total"]
-                        ventes_c += db_val["ventes"]
-                        locs_c += db_val["locations"]
-                        primary_source = db_val["source"]
-                        last_scraped = db_val["last_scraped"]
-                        matched_db_keys.add(db_k)
-
-                agencies_list.append({
-                    "id": ag["id"],
-                    "name": ag["name"],
-                    "website": ag["website"],
-                    "city": ag["city"],
-                    "logo_text": ag.get("logo_text", ag["name"][:3].upper()),
-                    "badge_color": ag.get("badge_color", "blue"),
-                    "total_listings": total_c,
-                    "count_ventes": ventes_c,
-                    "count_locations": locs_c,
-                    "status": "active" if total_c > 0 else "monitored",
-                    "primary_source": primary_source,
-                    "last_scraped": last_scraped,
-                })
-
-            # Filtrer strictement les agences professionnelles hors liste des 52 (aucun particulier/prénom dans l'annuaire pro !)
-            _PRO_AGENCY_RE = re.compile(
-                r"\b(?:immo(?:bilier[es]?)?|agence|cabinet|gestion|syndic|foncier[es]?|patrimoine|"
-                r"habitat|transaction|courtage|realty|properties|notaire|[eé]tude|promoteur|promotion|"
-                r"sarl|sas|eurl|scp|sci|groupe|consulting|conseil|fnaim|snpi|cnaim|century|orpi|lafor[eê]t|guy\s+hoquet)\b",
-                re.IGNORECASE,
-            )
-            part_tot = 0
-            part_v = 0
-            part_l = 0
-            part_last = ""
-
-            import hashlib
+            ag_norm = _norm_ag(ag["name"])
+            alias_norms = [_norm_ag(a) for a in ag.get("aliases", []) if len(a) >= 4]
             for db_k, db_val in db_agency_stats.items():
                 if db_k in matched_db_keys:
                     continue
-                nm = str(db_val["name_in_db"] or "").strip()
-                is_part = (
-                    not nm
-                    or "particulier" in db_k
-                    or "inconnu" in db_k
-                    or not _PRO_AGENCY_RE.search(nm)
+                is_match = (db_k == ag_norm) or (len(ag_norm) >= 6 and ag_norm in db_k) or any(
+                    an and (an == db_k or (len(an) >= 5 and an in db_k)) for an in alias_norms
                 )
-                if is_part:
-                    part_tot += db_val["total"]
-                    part_v += db_val["ventes"]
-                    part_l += db_val["locations"]
-                    if db_val["last_scraped"] > part_last:
-                        part_last = db_val["last_scraped"]
-                else:
-                    slug_hash = hashlib.md5(db_k.encode("utf-8")).hexdigest()[:6]
-                    agencies_list.append({
-                        "id": "pro_" + re.sub(r"[^a-z0-9]", "_", db_k)[:15] + "_" + slug_hash,
-                        "name": nm,
-                        "website": "https://www.immobilier.nc",
-                        "city": "Nouvelle-Calédonie",
-                        "logo_text": nm[:3].upper(),
-                        "badge_color": "slate",
-                        "total_listings": db_val["total"],
-                        "count_ventes": db_val["ventes"],
-                        "count_locations": db_val["locations"],
-                        "status": "active",
-                        "primary_source": db_val["source"],
-                        "last_scraped": db_val["last_scraped"],
-                    })
+                if is_match:
+                    total_c += db_val["total"]
+                    ventes_c += db_val["ventes"]
+                    locs_c += db_val["locations"]
+                    primary_source = db_val["source"]
+                    last_scraped = db_val["last_scraped"]
+                    matched_db_keys.add(db_k)
 
-            if part_tot > 0:
+            agencies_list.append({
+                "id": ag["id"],
+                "name": ag["name"],
+                "website": ag["website"],
+                "city": ag["city"],
+                "logo_text": ag.get("logo_text", ag["name"][:3].upper()),
+                "badge_color": ag.get("badge_color", "blue"),
+                "total_listings": total_c,
+                "count_ventes": ventes_c,
+                "count_locations": locs_c,
+                "status": "active" if total_c > 0 else "monitored",
+                "primary_source": primary_source,
+                "last_scraped": last_scraped,
+            })
+
+        # Filtrer strictement les agences professionnelles hors liste des 52 (aucun particulier/prénom dans l'annuaire pro !)
+        _PRO_AGENCY_RE = re.compile(
+            r"\b(?:immo(?:bilier[es]?)?|agence|cabinet|gestion|syndic|foncier[es]?|patrimoine|"
+            r"habitat|transaction|courtage|realty|properties|notaire|[eé]tude|promoteur|promotion|"
+            r"sarl|sas|eurl|scp|sci|groupe|consulting|conseil|fnaim|snpi|cnaim|century|orpi|lafor[eê]t|guy\s+hoquet)\b",
+            re.IGNORECASE,
+        )
+        part_tot = 0
+        part_v = 0
+        part_l = 0
+        part_last = ""
+
+        import hashlib
+        for db_k, db_val in db_agency_stats.items():
+            if db_k in matched_db_keys:
+                continue
+            nm = str(db_val["name_in_db"] or "").strip()
+            is_part = (
+                not nm
+                or "particulier" in db_k
+                or "inconnu" in db_k
+                or not _PRO_AGENCY_RE.search(nm)
+            )
+            if is_part:
+                part_tot += db_val["total"]
+                part_v += db_val["ventes"]
+                part_l += db_val["locations"]
+                if db_val["last_scraped"] > part_last:
+                    part_last = db_val["last_scraped"]
+            else:
+                slug_hash = hashlib.md5(db_k.encode("utf-8")).hexdigest()[:6]
                 agencies_list.append({
-                    "id": "particuliers_mandataires_nc",
-                    "name": "Particuliers & Mandataires Indépendants",
-                    "website": "https://www.immonc.com",
+                    "id": "pro_" + re.sub(r"[^a-z0-9]", "_", db_k)[:15] + "_" + slug_hash,
+                    "name": nm,
+                    "website": "https://www.immobilier.nc",
                     "city": "Nouvelle-Calédonie",
-                    "logo_text": "IND",
-                    "badge_color": "emerald",
-                    "total_listings": part_tot,
-                    "count_ventes": part_v,
-                    "count_locations": part_l,
+                    "logo_text": nm[:3].upper(),
+                    "badge_color": "slate",
+                    "total_listings": db_val["total"],
+                    "count_ventes": db_val["ventes"],
+                    "count_locations": db_val["locations"],
                     "status": "active",
-                    "primary_source": "Multi-portails NC",
-                    "last_scraped": part_last,
+                    "primary_source": db_val["source"],
+                    "last_scraped": db_val["last_scraped"],
                 })
 
-            # Trier : les agences avec annonces actives en premier par volume décroissant
-            agencies_list.sort(key=lambda x: (-x["total_listings"], x["name"]))
-
-            active_count = len([a for a in agencies_list if a["total_listings"] > 0])
-            self._send_json({
-                "success": True,
-                "total_agencies": len(agencies_list),
-                "active_with_listings": active_count,
-                "agencies": agencies_list
+        if part_tot > 0:
+            agencies_list.append({
+                "id": "particuliers_mandataires_nc",
+                "name": "Particuliers & Mandataires Indépendants",
+                "website": "https://www.immonc.com",
+                "city": "Nouvelle-Calédonie",
+                "logo_text": "IND",
+                "badge_color": "emerald",
+                "total_listings": part_tot,
+                "count_ventes": part_v,
+                "count_locations": part_l,
+                "status": "active",
+                "primary_source": "Multi-portails NC",
+                "last_scraped": part_last,
             })
+
+        # Trier : les agences avec annonces actives en premier par volume décroissant
+        agencies_list.sort(key=lambda x: (-x["total_listings"], x["name"]))
+
+        active_count = len([a for a in agencies_list if a["total_listings"] > 0])
+        return {
+            "success": True,
+            "total_agencies": len(agencies_list),
+            "active_with_listings": active_count,
+            "agencies": agencies_list,
+        }
+
+    def handle_get_agencies(self):
+        """Renvoie l'annuaire professionnel des agences immobilières NC sur les annonces publiées."""
+        try:
+            self._send_json(self.build_agencies_payload_dict())
         except Exception as e:
             logger.error(f"Erreur lors de la récupération des agences : {e}")
-            self._send_json({"success": False, "error": str(e)}, status_code=500)
+            self._send_json({"success": False, "error": "Erreur interne lors de la récupération des agences"}, status_code=500)
 
     def handle_get_audit(self):
         """Renvoie le dernier rapport d'audit JSON."""
@@ -2066,11 +2140,14 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
 
         invalidate_listings_cache()
 
-        # Exporte les snapshots statiques via Publish Guard (staging -> validation Quality Gate -> swap atomique)
+        # Exporte les snapshots statiques via Publish Guard FAIL-CLOSED (verrou mutex + staging -> validation Quality Gate -> swap atomique)
         def _sync_static_files():
+            if not _SYNC_STATIC_LOCK.acquire(blocking=False):
+                logger.info("Synchronisation statique déjà en cours — requête concurrente ignorée proprement.")
+                return
+            staged = []
             try:
                 import urllib.request
-                staged = []
                 endpoints = [
                     (f"http://127.0.0.1:{PORT}/api/listings", BASE_DIR / "data_listings.json"),
                     (f"http://127.0.0.1:{PORT}/api/sources", BASE_DIR / "data_sources.json"),
@@ -2087,21 +2164,29 @@ class NCImmoAPIHandler(SimpleHTTPRequestHandler):
                     sp.write_bytes(data)
                     staged.append((sp, fp))
 
-                # Bloquer la publication si le Quality Gate est BLOCK (préserve le dernier snapshot sain N-1)
+                # FAIL-CLOSED : bloquer si le rapport Quality Gate est absent, invalide ou en BLOCK
                 q_stage = BASE_DIR / "data_quality.staging.json"
-                if q_stage.exists():
-                    q_data = (json.loads(q_stage.read_text(encoding="utf-8")) or {}).get("data") or {}
-                    if str(q_data.get("gateStatus") or "").upper() == "BLOCK":
-                        logger.error(f"[PUBLISH GUARD BLOCKED] Snapshots N-1 conservés : {q_data.get('blockReasons')}")
-                        for sp, _ in staged:
-                            sp.unlink(missing_ok=True)
-                        return
+                if not q_stage.exists():
+                    raise RuntimeError("data_quality.staging.json absent (FAIL-CLOSED)")
+                q_data = (json.loads(q_stage.read_text(encoding="utf-8")) or {}).get("data") or {}
+                gate_st = str(q_data.get("gateStatus") or "").strip().upper()
+                if gate_st not in ("PASS", "WARN"):
+                    logger.error(f"[PUBLISH GUARD BLOCKED] Status={gate_st or 'EMPTY'} | Snapshots N-1 conservés : {q_data.get('blockReasons')}")
+                    return
 
                 for sp, fp in staged:
                     os.replace(sp, fp)
-                logger.info("Snapshots statiques validés par Quality Gate et publiés en swap atomique.")
+                staged.clear()
+                logger.info(f"Snapshots statiques validés par Quality Gate ({gate_st}) et publiés en swap atomique.")
             except Exception as e:
-                logger.warning(f"Erreur lors de la synchronisation statique sécurisée : {e}")
+                logger.error(f"Erreur lors de la synchronisation statique sécurisée (FAIL-CLOSED) : {e}")
+            finally:
+                for sp, _ in staged:
+                    try:
+                        sp.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                _SYNC_STATIC_LOCK.release()
 
         threading.Thread(target=_sync_static_files, daemon=True).start()
 

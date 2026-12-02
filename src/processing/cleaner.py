@@ -378,7 +378,7 @@ class ListingCleaner:
 
         # 2. Analyse du titre (sans contamination par les mentions "terrain de 8 ares" dans un titre de villa)
         if title_norm:
-            if re.match(r"^(?:a\s+(?:vendre|louer)\s*[-:]?\s*)?(?:place\s+de\s+)?(?:parking|garage|box)\b", title_norm) and not re.search(r"\b(villa|maison|appartement|f[1-6])\b", title_norm):
+            if re.match(r"^(?:location\s+|vente\s+|a\s+(?:vendre|louer)\s*[-:]?\s*)?(?:place\s+de\s+)?(?:parking|garage|box|stationnement)\b", title_norm) and not re.search(r"\b(villa|maison|appartement|f[1-6])\b", title_norm):
                 return PropertyType.LOCAL_COMMERCIAL
             if re.search(r"\bdock\s*habitable\b", title_norm):
                 return PropertyType.MAISON_VILLA
@@ -614,11 +614,9 @@ class ListingCleaner:
         if "vue_mer" in raw_facs:
             has_sea_view = True
 
-        has_pool = bool(
-            re.search(r"\b(piscine|bassin\s+de\s+nage|couloir\s+de\s+nage)\b", blob_norm)
-            and not re.search(r"\b(sans\s+piscine|pas\s+de\s+piscine|piscine\s*:\s*non|dalle\s+(?:de\s+)?piscine|projet\s+de\s+piscine|piscinable)\b", blob_norm)
-        )
-        if "piscine" in raw_facs or "piscine_commune" in raw_facs:
+        has_pool_neg = bool(re.search(r"\b(sans\s+piscine|pas\s+de\s+piscine|piscine\s*:\s*non|dalle\s+(?:de\s+)?piscine|projet\s+de\s+piscine|piscinable)\b", blob_norm))
+        has_pool = bool(re.search(r"\b(piscine|bassin\s+de\s+nage|couloir\s+de\s+nage)\b", blob_norm) and not has_pool_neg)
+        if ("piscine" in raw_facs or "piscine_commune" in raw_facs) and not has_pool_neg:
             has_pool = True
 
         has_ac = bool(re.search(r"\b(climatis\w*|climatiseur\w*|clims?|air\s+conditionne)\b", blob_norm))
@@ -872,6 +870,26 @@ class ListingCleaner:
                         num_clean = re.sub(r"[^\d]", "", raw_num)
                         direct_phone = f"+687 {num_clean[:2]}.{num_clean[2:4]}.{num_clean[4:]}" if len(num_clean) == 6 else f"+687 {raw_num}"
 
+        # Garde-fou anti-surface aberrante à l'import (F4+ < 50 m² ou villa > 650 m² hab = terrain)
+        if prop_type != PropertyType.TERRAIN and surface_hab is not None and surface_hab > 0:
+            if rooms is not None and rooms >= 4 and surface_hab < 50.0 and prop_type in (PropertyType.MAISON_VILLA, PropertyType.APPARTEMENT):
+                surface_hab = None
+            elif prop_type == PropertyType.MAISON_VILLA and surface_hab > 650.0:
+                if surface_terrain is None or surface_terrain <= 0:
+                    surface_terrain = surface_hab
+                surface_hab = None
+
+        # Validation BBox Nouvelle-Calédonie sur les coordonnées GPS portail
+        src_lat_clean = getattr(raw, "source_lat", None)
+        src_lon_clean = getattr(raw, "source_lon", None)
+        if src_lat_clean is not None and src_lon_clean is not None:
+            try:
+                fl_lat, fl_lon = float(src_lat_clean), float(src_lon_clean)
+                if not (-23.0 <= fl_lat <= -19.5 and 163.0 <= fl_lon <= 168.5):
+                    src_lat_clean, src_lon_clean = None, None
+            except (TypeError, ValueError):
+                src_lat_clean, src_lon_clean = None, None
+
         return CleanedListing(
             id=unique_id,
             source=raw.source,
@@ -910,7 +928,7 @@ class ListingCleaner:
             complementary_details_json=comp_details_json,
             direct_negotiator=direct_negotiator,
             direct_phone=direct_phone,
-            source_lat=getattr(raw, "source_lat", None),
-            source_lon=getattr(raw, "source_lon", None),
-            source_location_exact=getattr(raw, "source_location_exact", None),
+            source_lat=src_lat_clean,
+            source_lon=src_lon_clean,
+            source_location_exact=getattr(raw, "source_location_exact", None) if (src_lat_clean is not None and src_lon_clean is not None) else None,
         )

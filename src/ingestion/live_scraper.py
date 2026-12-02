@@ -843,11 +843,21 @@ class LiveNCScraper:
 
             facs = []
             lower_text = f"{title} {desc} {url}".lower()
-            if "piscine" in lower_text or (detail_data and detail_data.get("has_pool")):
+            # Détection stricte anti-négation (exclut 'sans piscine', 'piscinable', 'dalle de piscine', 'climat', 'sans clim')
+            has_pool_txt = bool(
+                re.search(r"\b(piscine|bassin\s+de\s+nage|couloir\s+de\s+nage)\b", lower_text)
+                and not re.search(r"\b(sans\s+piscine|pas\s+de\s+piscine|piscine\s*:\s*non|dalle\s+(?:de\s+)?piscine|projet\s+de\s+piscine|piscinable)\b", lower_text)
+            )
+            has_clim_txt = bool(
+                re.search(r"\b(climatis\w*|climatiseur\w*|clims?|air\s+conditionn[ée])\b", lower_text)
+                and not re.search(r"\b(sans\s+clim|pas\s+de\s+clim|clim\s*:\s*non)\b", lower_text)
+            )
+            has_sea_txt = bool(re.search(r"\b(vue\s*(?:sur\s+la\s+)?mer|vue\s*(?:sur\s+le\s+)?lagon|vue\s*(?:sur\s+la\s+)?baie)\b", lower_text))
+            if has_pool_txt or (detail_data and detail_data.get("has_pool")):
                 facs.append("piscine")
-            if "clim" in lower_text or (detail_data and detail_data.get("has_air_conditioning")):
+            if has_clim_txt or (detail_data and detail_data.get("has_air_conditioning")):
                 facs.append("climatisation")
-            if "vue mer" in lower_text or "vue lagon" in lower_text or (detail_data and detail_data.get("has_sea_view")):
+            if has_sea_txt or (detail_data and detail_data.get("has_sea_view")):
                 facs.append("vue_mer")
             if re.search(r"\bmeubl[ée]e?s?\b", lower_text) and not re.search(r"\b(?:non[\s-]meubl[ée]|projection\s+meubl[ée]|home\s+staging)", lower_text):
                 facs.append("meuble")
@@ -1023,8 +1033,8 @@ class LiveNCScraper:
         logger.info(f"=== MOISSONNAGE IMMO.NC TERMINE : {len(all_listings)} annonces complètes prêtes pour ingestion ===")
         return all_listings
 
-    def fetch_yatoo_post_by_id(self, item_id: str) -> Optional[Dict[str, Any]]:
-        """Récupère une annonce Yatoo.nc individuelle par id ou sid (pour réconciliation live)."""
+    def fetch_yatoo_post_by_id_checked(self, item_id: str) -> tuple[str, Optional[Dict[str, Any]]]:
+        """Récupère une annonce Yatoo.nc individuelle en distinguant strictement réponse valide ('ok', post) vs erreur réseau ('error', None)."""
         query = """
         query getPost($id: String!) {
           post(id: $id) {
@@ -1055,11 +1065,17 @@ class LiveNCScraper:
                 verify=False,
             )
             if resp.status_code != 200:
-                return None
+                return ("error", None)
             payload = resp.json()
-            return (payload.get("data") or {}).get("post")
+            if payload.get("errors") and not (payload.get("data") or {}).get("post"):
+                return ("error", None)
+            return ("ok", (payload.get("data") or {}).get("post"))
         except Exception:
-            return None
+            return ("error", None)
+
+    def fetch_yatoo_post_by_id(self, item_id: str) -> Optional[Dict[str, Any]]:
+        status, post = self.fetch_yatoo_post_by_id_checked(item_id)
+        return post if status == "ok" else None
 
     def reconcile_active_listings(self, max_workers: int = 12, hydrate_immonc_stubs: bool = True) -> Dict[str, Any]:
         """
@@ -1109,12 +1125,16 @@ class LiveNCScraper:
                     return ("ok", lid, src, None)
 
                 elif src == "yatoo.nc":
-                    post = self.fetch_yatoo_post_by_id(sid)
+                    y_status, post = self.fetch_yatoo_post_by_id_checked(sid)
+                    if y_status == "error":
+                        return ("error", lid, src, "yatoo_network_or_http_error")
                     if not post:
                         # Fallback par sid court extrait de l'URL
                         short_sid = url.rstrip("/").rsplit("/", 1)[-1] if url else ""
                         if short_sid and short_sid != sid:
-                            post = self.fetch_yatoo_post_by_id(short_sid)
+                            y_status2, post = self.fetch_yatoo_post_by_id_checked(short_sid)
+                            if y_status2 == "error":
+                                return ("error", lid, src, "yatoo_network_or_http_error")
                     if not post or post.get("deleted") is True or str(post.get("status") or "").lower() in ("deleted", "expired", "archived"):
                         return ("expired", lid, src, None)
                     cat = str(post.get("category") or ("locations" if "locations" in url else "ventes-immobilieres"))
@@ -1130,14 +1150,20 @@ class LiveNCScraper:
                     r = requests.get(url, headers=self.HEADERS_IMMONC, timeout=14, verify=False)
                     if r.status_code in (404, 410):
                         return ("expired", lid, src, None)
+                    if r.status_code >= 400:
+                        return ("error", lid, src, f"http_{r.status_code}")
                     if r.status_code == 200:
                         try:
                             raw_html = r.content.decode("utf-8")
                         except Exception:
                             raw_html = r.content.decode("windows-1252", errors="ignore")
                         low_html = raw_html.lower()
-                        if len(raw_html) < 4500 or "annonce introuvable" in low_html or "n'existe plus" in low_html:
+                        # Ne classer 'expired' une page courte que si un marqueur explicite d'expiration/suppression est présent
+                        # (évite de purger 100% d'ImmoNC en cas d'interstitiel WAF / rate-limit / maintenance)
+                        if "annonce introuvable" in low_html or "n'existe plus" in low_html or "annonce expir" in low_html:
                             return ("expired", lid, src, None)
+                        if len(raw_html) < 4500:
+                            return ("error", lid, src, "short_html_possible_waf")
 
                         detail = parse_immonc_detail_html(raw_html, url=url)
                         # Extraire agence réelle & localisation depuis le HTML détail si présent
@@ -1214,11 +1240,12 @@ class LiveNCScraper:
         with ThreadPoolExecutor(max_workers=max_workers) as ex:
             results = list(ex.map(_check_row, rows))
 
+        expired_by_source: Dict[str, List[str]] = {}
         for status, lid, src, payload in results:
-            bs = stats["by_source"].setdefault(src, {"checked": 0, "expired": 0, "refreshed": 0, "errors": 0})
+            bs = stats["by_source"].setdefault(src, {"checked": 0, "expired": 0, "refreshed": 0, "errors": 0, "circuit_breaker_tripped": False})
             bs["checked"] += 1
             if status == "expired":
-                expired_ids.append(lid)
+                expired_by_source.setdefault(src, []).append(lid)
                 stats["expired"] += 1
                 bs["expired"] += 1
             elif status == "refresh" and payload is not None:
@@ -1229,13 +1256,38 @@ class LiveNCScraper:
                 stats["errors"] += 1
                 bs["errors"] += 1
 
-        if expired_ids:
-            self.db.mark_listings_inactive(expired_ids)
+        # CIRCUIT-BREAKER ANTI-AMPUTATION PAR PORTAIL :
+        # Si un portail (>= 10 annonces) présente > 20 % d'expirations ou > 15 % d'erreurs réseau/WAF,
+        # on annule toute désactivation pour ce portail afin d'éviter la perte massive sur panne temporaire.
+        safe_expired_ids: List[str] = []
+        tripped_portals: List[str] = []
+        for src, bs in stats["by_source"].items():
+            chk = bs["checked"]
+            exp_ratio = (bs["expired"] / chk) if chk > 0 else 0.0
+            err_ratio = (bs["errors"] / chk) if chk > 0 else 0.0
+            if chk >= 10 and (exp_ratio > 0.20 or err_ratio > 0.15):
+                bs["circuit_breaker_tripped"] = True
+                tripped_portals.append(f"{src} (exp={exp_ratio*100:.1f}%, err={err_ratio*100:.1f}%)")
+                logger.error(
+                    f"[CIRCUIT-BREAKER] Désactivation bloquée pour {src} : "
+                    f"{bs['expired']}/{chk} expirées, {bs['errors']}/{chk} erreurs (panne/WAF probable)."
+                )
+            else:
+                safe_expired_ids.extend(expired_by_source.get(src, []))
+
+        stats["circuit_breaker_tripped_portals"] = tripped_portals
+        stats["deactivated"] = len(safe_expired_ids)
+
+        if safe_expired_ids:
+            self.db.mark_listings_inactive(safe_expired_ids)
         if refreshed_raw:
-            etl_res = self.pipeline.process_and_store(refreshed_raw, batch_tag="live_reconciliation")
+            etl_res = self.pipeline.process_and_store(refreshed_raw, batch_tag="live_reconciliation", auto_quality_control=False)
             stats["etl"] = etl_res
 
-        logger.info(f"=== RECONCILIATION TERMINEE : {stats['expired']} expirées, {stats['refreshed']} rafraîchies, {stats['errors']} erreurs ===")
+        logger.info(
+            f"=== RECONCILIATION TERMINEE : {stats['deactivated']}/{stats['expired']} désactivées, "
+            f"{stats['refreshed']} rafraîchies, {stats['errors']} erreurs, circuit-breaker={tripped_portals or 'OK'} ==="
+        )
         return stats
 
     def run_live_sync(
@@ -1333,7 +1385,8 @@ class LiveNCScraper:
                     save_report=True,
                 )
             except Exception as exc:
-                logger.warning(f"Erreur lors du contrôle qualité automatique post-sync : {exc}")
+                logger.error(f"Erreur critique lors du contrôle qualité automatique post-sync (FAIL-CLOSED -> BLOCK) : {exc}")
+                quality_control = {"gate_status": "BLOCK", "error": str(exc)}
 
         # 6. Exécution de l'audit de santé logs/DB
         audit_summary = self.auditor.run_full_audit()
@@ -1348,7 +1401,11 @@ class LiveNCScraper:
             GROUP BY source
         """).to_dict(orient="records")
 
-        gate_status = (quality_control or {}).get("gate_status", "PASS")
+        # FAIL-CLOSED : si le contrôle qualité était requis mais absent/en erreur, retourner BLOCK (jamais PASS)
+        if run_quality_control:
+            gate_status = str((quality_control or {}).get("gate_status") or "BLOCK").upper()
+        else:
+            gate_status = str((quality_control or {}).get("gate_status") or "SKIPPED").upper()
         logger.info(
             f"=== SCAN REEL TERMINE EN {duration_sec:.2f}s : "
             f"{etl_result['stored_cleaned']} traitées/insérées, "

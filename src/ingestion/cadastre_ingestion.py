@@ -45,7 +45,7 @@ def _download_parquet_atomic(url: str, dest_file: Path, ctx: ssl.SSLContext, hea
         # Vérification basique de validité Parquet via DuckDB avant remplacement atomique
         con = duckdb.connect()
         try:
-            cnt = con.execute(f"SELECT COUNT(*) FROM '{str(tmp_file).replace(chr(92), '/')}'").fetchone()[0]
+            cnt = con.execute(f"SELECT COUNT(*) FROM read_parquet('{str(tmp_file).replace(chr(92), '/')}')").fetchone()[0]
             if cnt < 100:
                 raise ValueError(f"Parquet {label} invalide ({cnt} lignes)")
         finally:
@@ -103,12 +103,30 @@ def ensure_cadastre_data(
         # Invalider le singleton spatial en mémoire s'il était déjà chargé
         try:
             import src.analysis.cadastre_enrichment as ce_mod
-            if getattr(ce_mod, "_GLOBAL_CADASTRE_INDEX", None) is not None:
-                ce_mod._GLOBAL_CADASTRE_INDEX.is_loaded = False
+            for attr_name in ("_GLOBAL_INDEX", "_GLOBAL_CADASTRE_INDEX"):
+                idx_obj = getattr(ce_mod, attr_name, None)
+                if idx_obj is not None:
+                    idx_obj.is_loaded = False
         except Exception:
             pass
 
     return parcelles_file, refil_file
+
+
+def get_cadastre_freshness(target_dir: Path | None = None) -> dict:
+    """Retourne l'âge en jours des fichiers Parquet Cadastre NC & REFIL DITTT."""
+    dest_dir = target_dir or DEFAULT_CADASTRE_DIR
+    parcelles_file = dest_dir / "parcelles_nc.parquet"
+    refil_file = dest_dir / "refil_nc.parquet"
+    p_age = _file_age_days(parcelles_file)
+    r_age = _file_age_days(refil_file)
+    ages = [a for a in (p_age, r_age) if a is not None]
+    return {
+        "parcelles_age_days": p_age,
+        "refil_age_days": r_age,
+        "max_age_observed_days": max(ages) if ages else None,
+        "missing": (p_age is None or r_age is None),
+    }
 
 
 def refresh_cadastre_if_stale(
@@ -117,13 +135,16 @@ def refresh_cadastre_if_stale(
 ) -> dict:
     """
     Contrôle l'âge des référentiels Cadastre NC & REFIL DITTT et les rafraîchit automatiquement depuis data.gouv.nc
-    s'ils dépassent `max_age_days` jours (30 jours par défaut). Sans danger hors-ligne (conserve les fichiers locaux).
+    s'ils dépassent `max_age_days` jours (30 jours par défaut). Sans danger hors-ligne (conserve les fichiers locaux)
+    tout en remontant explicitement tout échec réseau au lieu d'un faux succès.
     """
     dest_dir = target_dir or DEFAULT_CADASTRE_DIR
     parcelles_file = dest_dir / "parcelles_nc.parquet"
     refil_file = dest_dir / "refil_nc.parquet"
     p_before = _file_age_days(parcelles_file)
     r_before = _file_age_days(refil_file)
+    p_mtime_before = parcelles_file.stat().st_mtime if parcelles_file.exists() else None
+    r_mtime_before = refil_file.stat().st_mtime if refil_file.exists() else None
     was_stale = (p_before is None or p_before > max_age_days or r_before is None or r_before > max_age_days)
 
     refreshed = False
@@ -131,7 +152,16 @@ def refresh_cadastre_if_stale(
     if was_stale:
         try:
             ensure_cadastre_data(dest_dir, max_age_days=max_age_days)
-            refreshed = True
+            p_mtime_after = parcelles_file.stat().st_mtime if parcelles_file.exists() else None
+            r_mtime_after = refil_file.stat().st_mtime if refil_file.exists() else None
+            p_updated = (p_mtime_after is not None and p_mtime_after != p_mtime_before)
+            r_updated = (r_mtime_after is not None and r_mtime_after != r_mtime_before)
+            refreshed = bool(p_updated or r_updated)
+            p_after = _file_age_days(parcelles_file)
+            r_after = _file_age_days(refil_file)
+            still_stale = (p_after is None or p_after > max_age_days or r_after is None or r_after > max_age_days)
+            if still_stale and not refreshed:
+                error_msg = "REFRESH_FAILED_STALE_FALLBACK"
         except Exception as exc:
             error_msg = str(exc)
 

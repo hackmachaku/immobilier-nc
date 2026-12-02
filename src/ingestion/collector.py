@@ -48,9 +48,11 @@ class IngestionPipeline:
         raw_file = self.save_raw_batch(raw_listings, batch_tag)
 
         cleaned_list: List[CleanedListing] = []
+        rejected_oos_ids: List[str] = []
         rejected_count = 0
 
         # 2. Nettoyage et 3. Enrichissement
+        from src.processing.cleaner import is_out_of_scope_listing
         for raw in raw_listings:
             cleaned = self.cleaner.clean(raw)
             if cleaned:
@@ -58,9 +60,18 @@ class IngestionPipeline:
                 cleaned_list.append(enriched)
             else:
                 rejected_count += 1
+                if is_out_of_scope_listing(raw.title or "", raw.description or "", raw.url or ""):
+                    rejected_oos_ids.append(f"{raw.source.lower()}_{raw.source_id}")
                 logger.warning(f"Annonce rejetée (données insuffisantes) : ID={raw.source_id}, source={raw.source}")
 
-        # 4. Stockage analytique
+        # 4. Stockage analytique (+ désactivation immédiate des fiches devenues hors-périmètre)
+        if rejected_oos_ids:
+            try:
+                self.db.mark_listings_inactive(rejected_oos_ids)
+                logger.info(f"Désactivation automatique de {len(rejected_oos_ids)} annonce(s) devenue(s) hors-périmètre.")
+            except Exception as exc:
+                logger.warning(f"Impossible de désactiver les fiches hors-périmètre : {exc}")
+
         self.db.upsert_listings(cleaned_list)
         logger.info(
             f"Traitement terminé avec succès : {len(cleaned_list)} annonces nettoyées et enrichies, "
@@ -68,6 +79,9 @@ class IngestionPipeline:
         )
 
         # 5. Contrôle Qualité Automatique Systématique sur les annonces importées
+        # Ne jamais écrire dans logs/ prod lors des tests unitaires ou sur une DB temporaire
+        db_path_norm = str(getattr(self.db, "db_path", "")).replace("\\", "/").lower()
+        is_test_batch = batch_tag.lower().startswith(("test", "unit_", "pytest")) or ("data/processed/" not in db_path_norm)
         quality_control = None
         if auto_quality_control and cleaned_list:
             try:
@@ -80,10 +94,11 @@ class IngestionPipeline:
                     run_geo=False,
                     rebuild_ai_cache=True,
                     run_canary=False,
-                    save_report=True,
+                    save_report=not is_test_batch,
                 )
             except Exception as exc:
-                logger.warning(f"Contrôle qualité automatique post-import ignoré : {exc}")
+                logger.error(f"Échec du contrôle qualité automatique post-import : {exc}")
+                quality_control = {"gate_status": "BLOCK", "error": str(exc)}
 
         return {
             "total_raw": len(raw_listings),

@@ -154,7 +154,7 @@ def sanitize_duckdb_active_listings(
             pt = PropertyType(str(r.get("property_type") or "AUTRE").upper())
         except Exception:
             pt = PropertyType.AUTRE
-        if pt == PropertyType.MAISON_VILLA and re.match(r"^(?:place\s+de\s+)?(?:parking|garage|box)\b", title.lower()):
+        if pt == PropertyType.MAISON_VILLA and re.match(r"^(?:location\s+|vente\s+|a\s+(?:vendre|louer)\s*[-:]?\s*)?(?:place\s+de\s+)?(?:parking|garage|box|stationnement)\b", title.lower()):
             pt = PropertyType.LOCAL_COMMERCIAL
 
         try:
@@ -524,6 +524,18 @@ def _evaluate_db_quality_quick(
     except Exception as exc:
         logger.warning(f"Enrichissement cadastral post-import ignoré : {exc}")
 
+    # 1. Filtrage P0 quarantaine AVANT dédoublonnage (évite toute annonce orpheline invisible type DUP-0120)
+    pub_pre, _quar_pre, _rep_pre = run_quality_gate(items, canary_report=canary_report)
+
+    # 2. Dédoublonnage Pass 0+1 & Fusion Multi-Sources sur les fiches saines (les rapports post-import reflètent la fusion réelle)
+    if len(pub_pre) >= 2:
+        try:
+            from src.analysis.deduplicator import detect_and_annotate_duplicates
+            detect_and_annotate_duplicates(pub_pre)
+        except Exception as exc:
+            logger.warning(f"Dédoublonnage/fusion post-import ignoré : {exc}")
+
+    # 3. Évaluation Quality Gate finale (post-fusion, incluant comptage des clusters & champs fusionnés)
     pub, _quar, rep = run_quality_gate(items, canary_report=canary_report)
     return pub, rep
 
@@ -615,7 +627,7 @@ def run_post_import_control(
         "geo_precision": geo_stats,
         "cadastre_coverage": q_report.get("cadastreCoverage", {}),
         "ai_cache_updated": cached_n,
-        "gate_status": q_report.get("gateStatus", "PASS"),
+        "gate_status": str(q_report.get("gateStatus") or "BLOCK").upper(),
         "block_reasons": q_report.get("blockReasons", []),
         "warn_reasons": q_report.get("warnReasons", []),
         "summary": q_report.get("summary", {}),
@@ -623,7 +635,13 @@ def run_post_import_control(
         "canary_price_match_pct": canary_report.get("priceExactMatchPct") if isinstance(canary_report, dict) else None,
     }
 
-    if save_report:
+    # Protection anti-pollution des logs de prod par pytest / DB temporaire (sauf log_dir explicite)
+    db_path_norm = str(getattr(database, "db_path", "")).replace("\\", "/").lower()
+    is_test_context = (
+        log_dir is None
+        and (batch_tag.lower().startswith(("test", "unit_", "pytest")) or ("data/processed/" not in db_path_norm))
+    )
+    if save_report and not is_test_context:
         target_log_dir = log_dir or LOGS_DIR
         try:
             target_log_dir.mkdir(parents=True, exist_ok=True)
